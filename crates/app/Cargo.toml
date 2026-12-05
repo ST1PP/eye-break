@@ -1,0 +1,9 @@
+[package]
+name = "eyebreak"
+version = "0.1.0"
+edition = "2024"
+description = "Recordatorios de descanso visual para Windows"
+license = "MIT"
+
+[dependencies]
+eyebreak-engine = { path = "../engine" }

@@ -1,0 +1,9 @@
+# Build
+/target
+
+# Notas locales: plan, mockups y control de proceso (no se publican)
+/docs/
+/PLAN.md
+/AGENDA.md
+/AGENTS.md
+/.vscode/
