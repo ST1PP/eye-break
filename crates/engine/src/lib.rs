@@ -6,5 +6,11 @@
 
 #![forbid(unsafe_code)]
 
+mod engine;
+mod types;
+
+pub use engine::Engine;
+pub use types::{Action, BreakKind, BreakProgress, Config, Event, Status};
+
 /// Nombre visible de la aplicación.
 pub const NAME: &str = "Eye Break";
