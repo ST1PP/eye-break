@@ -893,7 +893,12 @@ impl Formats {
             title: format(dwrite, 17.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?,
             body: format(dwrite, 14.5, DWRITE_FONT_WEIGHT_NORMAL, false)?,
             hint: format(dwrite, 12.5, DWRITE_FONT_WEIGHT_NORMAL, false)?,
-            countdown: format(dwrite, 26.0, DWRITE_FONT_WEIGHT_BOLD, true)?,
+            countdown: {
+                let countdown = format(dwrite, 26.0, DWRITE_FONT_WEIGHT_BOLD, true)?;
+                // Centrado vertical, pero pegado a la izquierda como el resto.
+                let _ = unsafe { countdown.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING) };
+                countdown
+            },
             button: format(dwrite, 13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?,
             badge: format(dwrite, 11.5, DWRITE_FONT_WEIGHT_NORMAL, true)?,
         })
