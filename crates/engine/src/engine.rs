@@ -226,6 +226,15 @@ impl Engine {
                 }
             }
 
+            Event::PreviewBreak { now, kind } => {
+                // Temporal (Fase 3): muestra el aviso con "Posponer" aunque no
+                // haya señales reales todavía. Reemplaza cualquier fase previa.
+                if !self.paused {
+                    self.phase = Phase::Running;
+                    self.start_break(kind, true, now, &mut out);
+                }
+            }
+
             Event::Pause { .. } => {
                 if !self.paused {
                     self.paused = true;

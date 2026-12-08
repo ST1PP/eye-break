@@ -115,6 +115,8 @@ pub enum Event {
     DialogFinished { now: Duration },
     /// "Descansar ahora" o canje de pendientes.
     TakeBreakNow { now: Duration, kind: BreakKind },
+    /// Solo para la prueba manual del aviso (temporal, se quita en Fase 5).
+    PreviewBreak { now: Duration, kind: BreakKind },
     /// R14: pausar.
     Pause { now: Duration },
     /// R14: reanudar.
@@ -137,6 +139,7 @@ impl Event {
             | Self::PressPostpone { now }
             | Self::DialogFinished { now }
             | Self::TakeBreakNow { now, .. }
+            | Self::PreviewBreak { now, .. }
             | Self::Pause { now }
             | Self::Resume { now } => now,
         }

@@ -107,7 +107,7 @@ impl App {
                 let now = self.now();
                 let status = self.engine.status(now);
                 if !status.paused && status.active_break.is_none() {
-                    let actions = self.engine.handle(Event::TakeBreakNow {
+                    let actions = self.engine.handle(Event::PreviewBreak {
                         now,
                         kind: BreakKind::Short,
                     });
