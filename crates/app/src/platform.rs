@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, Result, w};
 
-use crate::app::{App, TIMER_ID, WM_TRAY_CALLBACK};
+use crate::app::{App, TIMER_ID, WM_DIALOG_EVENT, WM_TRAY_CALLBACK};
 use crate::tray;
 
 /// Crea la ventana oculta y corre el bucle de mensajes hasta salir.
@@ -108,6 +108,11 @@ unsafe extern "system" fn window_proc(
                     let command = tray::show_menu(hwnd, paused);
                     unsafe { (*ptr).on_menu(command) };
                 }
+                return LRESULT(0);
+            }
+
+            WM_DIALOG_EVENT => {
+                unsafe { (*ptr).on_dialog_event(wparam.0 as u32) };
                 return LRESULT(0);
             }
 

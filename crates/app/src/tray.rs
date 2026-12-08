@@ -15,11 +15,14 @@ use windows::core::{PCWSTR, w};
 const TRAY_ID: u32 = 1;
 const CMD_TOGGLE: usize = 1;
 const CMD_EXIT: usize = 2;
+const CMD_TEST: usize = 3;
 
 /// Acción elegida en el menú contextual.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuCommand {
     TogglePause,
+    /// Temporal (Fase 3): muestra el aviso sin esperar al motor.
+    TestBreak,
     Exit,
 }
 
@@ -76,6 +79,7 @@ pub fn show_menu(hwnd: HWND, paused: bool) -> Option<MenuCommand> {
 
         let toggle = if paused { w!("Reanudar") } else { w!("Pausar") };
         let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE, toggle);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_TEST, w!("Probar aviso"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, w!("Salir"));
 
@@ -98,6 +102,7 @@ pub fn show_menu(hwnd: HWND, paused: bool) -> Option<MenuCommand> {
 
         match command.0 as usize {
             CMD_TOGGLE => Some(MenuCommand::TogglePause),
+            CMD_TEST => Some(MenuCommand::TestBreak),
             CMD_EXIT => Some(MenuCommand::Exit),
             _ => None,
         }

@@ -1,8 +1,8 @@
-//! Estado de la aplicación: motor, temporizador y bandeja.
+//! Estado de la aplicación: motor, temporizador, bandeja y aviso.
 
 use std::time::Duration;
 
-use eyebreak_engine::{Action, Config, Engine, Event};
+use eyebreak_engine::{Action, BreakKind, Config, Engine, Event};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -10,18 +10,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+use crate::dialog::{self, Dialog};
 use crate::icons::TrayIcons;
 use crate::log;
+use crate::sound;
 use crate::tray::{self, MenuCommand};
 
 /// Identificador del `SetTimer` de 1 s.
 pub const TIMER_ID: usize = 1;
 /// Mensaje de callback del icono de la bandeja.
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
+/// Mensaje con los eventos del diálogo (saltar, posponer, cerrado).
+pub const WM_DIALOG_EVENT: u32 = WM_APP + 2;
 
 /// Estado vivo mientras corre el bucle de mensajes.
 pub struct App {
     hwnd: HWND,
+    config: Config,
     engine: Engine,
     start_tick: u64,
     icons: TrayIcons,
@@ -29,6 +34,9 @@ pub struct App {
     tray_added: bool,
     last_tip: String,
     last_paused: bool,
+    dialog: Option<Box<Dialog>>,
+    /// El próximo `ShowBreak` es la reaparición de un descanso pospuesto (R8).
+    postponed: bool,
 }
 
 impl App {
@@ -36,6 +44,7 @@ impl App {
     pub fn new(hwnd: HWND) -> windows::core::Result<Self> {
         let start_tick = unsafe { GetTickCount64() };
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        let config = Config::default();
 
         if unsafe { SetTimer(Some(hwnd), TIMER_ID, 1_000, None) } == 0 {
             return Err(windows::core::Error::from_thread());
@@ -43,13 +52,16 @@ impl App {
 
         Ok(Self {
             hwnd,
-            engine: Engine::new(Config::default()),
+            engine: Engine::new(config.clone()),
+            config,
             start_tick,
             icons: TrayIcons::load(),
             taskbar_created,
             tray_added: false,
             last_tip: String::new(),
             last_paused: false,
+            dialog: None,
+            postponed: false,
         })
     }
 
@@ -68,25 +80,12 @@ impl App {
         self.engine.status(self.now()).paused
     }
 
-    /// Tick de 1 s: alimenta al motor y refresca la bandeja.
+    /// Tick de 1 s: alimenta al motor, actualiza el aviso y la bandeja.
     pub fn on_tick(&mut self) {
         let now = self.now();
-        let mut show_break = false;
-        for action in self.engine.handle(Event::Tick { now }) {
-            if matches!(action, Action::ShowBreak { .. }) {
-                show_break = true;
-            }
-            log::action(&action);
-        }
-
-        // Fase 2: todavía no existe el diálogo. Se cierra al instante para que
-        // el motor no se quede en `Break`; la Fase 3 lo sustituye por la ventana.
-        if show_break {
-            for action in self.engine.handle(Event::DialogFinished { now }) {
-                log::action(&action);
-            }
-        }
-
+        let actions = self.engine.handle(Event::Tick { now });
+        self.apply(actions);
+        self.sync_dialog(now);
         self.update_tray();
     }
 
@@ -100,10 +99,20 @@ impl App {
                 } else {
                     Event::Pause { now }
                 };
-                for action in self.engine.handle(event) {
-                    log::action(&action);
-                }
+                let actions = self.engine.handle(event);
+                self.apply(actions);
                 self.update_tray();
+            }
+            Some(MenuCommand::TestBreak) => {
+                let now = self.now();
+                let status = self.engine.status(now);
+                if !status.paused && status.active_break.is_none() {
+                    let actions = self.engine.handle(Event::TakeBreakNow {
+                        now,
+                        kind: BreakKind::Short,
+                    });
+                    self.apply(actions);
+                }
             }
             Some(MenuCommand::Exit) => {
                 // Se cierra en WM_CLOSE, fuera de este préstamo mutable.
@@ -112,6 +121,35 @@ impl App {
                 }
             }
             None => {}
+        }
+    }
+
+    /// Eventos que llegan de la ventana del aviso.
+    pub fn on_dialog_event(&mut self, code: u32) {
+        match code {
+            dialog::EVENT_SKIP | dialog::EVENT_POSTPONE => {
+                if self.dialog.is_none() {
+                    return;
+                }
+                let now = self.now();
+                let active = self.engine.status(now).active_break.is_some();
+                let event = if code == dialog::EVENT_POSTPONE {
+                    if !active {
+                        return;
+                    }
+                    self.postponed = true;
+                    Event::PressPostpone { now }
+                } else {
+                    Event::PressSkip { now }
+                };
+                let actions = self.engine.handle(event);
+                self.apply(actions);
+            }
+            dialog::EVENT_CLOSED => {
+                self.dialog = None;
+                self.update_tray();
+            }
+            _ => {}
         }
     }
 
@@ -139,6 +177,69 @@ impl App {
         }
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_ID);
+        }
+    }
+
+    fn apply(&mut self, actions: Vec<Action>) {
+        for action in &actions {
+            log::action(action);
+            match action {
+                Action::ShowBreak { kind, can_postpone } => self.show_dialog(*kind, *can_postpone),
+                Action::HideBreak => self.close_dialog(),
+                Action::PlayStartSound => sound::start(),
+                Action::PlayEndSound => sound::end(),
+                _ => {}
+            }
+        }
+    }
+
+    fn show_dialog(&mut self, kind: BreakKind, can_postpone: bool) {
+        let postponed = self.postponed && !can_postpone;
+        self.postponed = false;
+
+        // Si quedara uno abierto (no debería), se descarta sin animación.
+        self.dialog = None;
+
+        let spec = dialog::Spec {
+            kind,
+            can_postpone,
+            postponed,
+            total: self.config.duration(kind),
+        };
+        match Dialog::new(self.hwnd, spec) {
+            Ok(mut dialog) => {
+                dialog.show();
+                self.dialog = Some(dialog);
+            }
+            Err(error) => {
+                log::debug(&format!("[eye-break] no se pudo abrir el aviso: {error}"));
+            }
+        }
+    }
+
+    fn close_dialog(&mut self) {
+        if let Some(dialog) = self.dialog.as_mut() {
+            dialog.begin_close();
+        }
+    }
+
+    fn sync_dialog(&mut self, now: Duration) {
+        let status = self.engine.status(now);
+        if status.paused {
+            return;
+        }
+
+        match status.active_break {
+            Some(progress) => {
+                if let Some(dialog) = self.dialog.as_mut() {
+                    dialog.set_remaining(progress.remaining);
+                }
+            }
+            None => {
+                if self.dialog.is_some() {
+                    self.close_dialog();
+                }
+            }
         }
     }
 
