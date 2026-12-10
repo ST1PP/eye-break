@@ -271,6 +271,7 @@ impl Dialog {
             Fade::In(progress) => {
                 let progress = (progress + step).min(1.0);
                 self.alpha = progress;
+                self.fade = Fade::In(progress);
                 if progress >= 1.0 {
                     self.fade = Fade::None;
                     unsafe {
@@ -282,6 +283,7 @@ impl Dialog {
             Fade::Out(progress) => {
                 let progress = (progress - step).max(0.0);
                 self.alpha = progress;
+                self.fade = Fade::Out(progress);
                 self.paint();
                 if progress <= 0.0 {
                     self.finish_close();
