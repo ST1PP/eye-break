@@ -15,6 +15,8 @@ mod log;
 #[cfg(windows)]
 mod platform;
 #[cfg(windows)]
+mod signals;
+#[cfg(windows)]
 mod sound;
 #[cfg(windows)]
 mod tray;

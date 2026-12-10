@@ -6,14 +6,19 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW,
-    GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MSG, PostQuitMessage, RegisterClassW,
-    SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASS_STYLES, WNDCLASSW, WS_OVERLAPPED,
+    GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
+    PostQuitMessage, RegisterClassW, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE,
+    WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WNDCLASS_STYLES, WNDCLASSW, WS_OVERLAPPED, WTS_SESSION_LOCK,
+    WTS_SESSION_UNLOCK,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -65,6 +70,7 @@ pub fn run() -> Result<()> {
         let raw = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw as isize);
         (*raw).add_tray();
+        let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
 
         let mut message = MSG::default();
         loop {
@@ -119,6 +125,32 @@ unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
 
+            WM_WTSSESSION_CHANGE => {
+                let code = wparam.0 as u32;
+                match code {
+                    WTS_SESSION_LOCK => unsafe { (*ptr).on_session_change(true) },
+                    WTS_SESSION_UNLOCK => unsafe { (*ptr).on_session_change(false) },
+                    _ => {}
+                }
+                return LRESULT(0);
+            }
+
+            WM_POWERBROADCAST => {
+                let code = wparam.0 as u32;
+                match code {
+                    PBT_APMSUSPEND => {
+                        unsafe { (*ptr).on_power(true) };
+                        return LRESULT(1);
+                    }
+                    PBT_APMRESUMEAUTOMATIC => {
+                        unsafe { (*ptr).on_power(false) };
+                        return LRESULT(1);
+                    }
+                    _ => {}
+                }
+                return LRESULT(0);
+            }
+
             WM_CLOSE => {
                 unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -129,6 +161,7 @@ unsafe extern "system" fn window_proc(
             WM_DESTROY => {
                 unsafe {
                     (*ptr).shutdown();
+                    let _ = WTSUnRegisterSessionNotification(hwnd);
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                     PostQuitMessage(0);
                 }

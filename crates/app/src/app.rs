@@ -13,6 +13,7 @@ use windows::core::w;
 use crate::dialog::{self, Dialog};
 use crate::icons::TrayIcons;
 use crate::log;
+use crate::signals::Poller;
 use crate::sound;
 use crate::tray::{self, MenuCommand};
 
@@ -35,6 +36,8 @@ pub struct App {
     last_tip: String,
     last_paused: bool,
     dialog: Option<Box<Dialog>>,
+    /// Señales del sistema consultadas en cada tick.
+    signals: Poller,
     /// El próximo `ShowBreak` es la reaparición de un descanso pospuesto (R8).
     postponed: bool,
 }
@@ -61,6 +64,7 @@ impl App {
             last_tip: String::new(),
             last_paused: false,
             dialog: None,
+            signals: Poller::new(),
             postponed: false,
         })
     }
@@ -83,7 +87,47 @@ impl App {
     /// Tick de 1 s: alimenta al motor, actualiza el aviso y la bandeja.
     pub fn on_tick(&mut self) {
         let now = self.now();
-        let actions = self.engine.handle(Event::Tick { now });
+        let mut actions = Vec::new();
+        for event in self.signals.poll(now) {
+            actions.extend(self.engine.handle(event));
+        }
+        actions.extend(self.engine.handle(Event::Tick { now }));
+        self.apply(actions);
+        self.sync_dialog(now);
+        self.update_tray();
+    }
+
+    /// La sesión de Windows se bloqueó (`WM_WTSSESSION_CHANGE`).
+    pub fn on_session_change(&mut self, locked: bool) {
+        let now = self.now();
+        log::debug(&format!(
+            "[eye-break] señal: sesión {}",
+            if locked { "bloqueada" } else { "desbloqueada" }
+        ));
+        let event = if locked {
+            Event::SessionLocked { now }
+        } else {
+            Event::SessionUnlocked { now }
+        };
+        let actions = self.engine.handle(event);
+        self.apply(actions);
+        self.sync_dialog(now);
+        self.update_tray();
+    }
+
+    /// Suspensión o reanudación del equipo (`WM_POWERBROADCAST`).
+    pub fn on_power(&mut self, suspended: bool) {
+        let now = self.now();
+        log::debug(&format!(
+            "[eye-break] señal: equipo {}",
+            if suspended { "suspendido" } else { "reanudado" }
+        ));
+        let event = if suspended {
+            Event::Suspended { now }
+        } else {
+            Event::Resumed { now }
+        };
+        let actions = self.engine.handle(event);
         self.apply(actions);
         self.sync_dialog(now);
         self.update_tray();
