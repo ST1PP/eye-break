@@ -12,9 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use eyebreak_engine::BreakKind;
-use windows::Win32::Foundation::{
-    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
-};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
@@ -22,7 +20,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
     D2D1_RENDER_TARGET_USAGE_NONE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
-    ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
+    ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -38,6 +36,11 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HBITMAP, HBRUSH, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromPoint, ReleaseDC, ScreenToClient, SelectObject,
 };
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
+    WICBitmapCacheOnLoad, WICBitmapLockRead,
+};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -568,6 +571,12 @@ impl Dialog {
         let Some(renderer) = self.renderer.as_ref() else {
             return;
         };
+        if let Err(error) = renderer.copy_to_dib() {
+            if !self.graphics_error.replace(true) {
+                log::debug(&format!("[eye-break] no se pudo copiar el aviso: {error}"));
+            }
+            return;
+        }
         let alpha = (self.alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
 
         unsafe {
@@ -767,7 +776,9 @@ struct Renderer {
     dc: HDC,
     dib: HBITMAP,
     old: HGDIOBJ,
-    rt: Option<ID2D1DCRenderTarget>,
+    bits: *mut u8,
+    bitmap: IWICBitmap,
+    rt: Option<ID2D1RenderTarget>,
     formats: Option<Formats>,
     brushes: Option<Brushes>,
     width: i32,
@@ -779,6 +790,38 @@ impl Renderer {
         let factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let wic: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+
+        let properties = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: dpi,
+            dpiY: dpi,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        };
+
+        // WIC conserva el alfa premultiplicado; el render target sobre un DC
+        // de GDI lo pierde y el panel sale translúcido.
+        let bitmap = unsafe {
+            wic.CreateBitmap(
+                width as u32,
+                height as u32,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapCacheOnLoad,
+            )
+        }?;
+        let rt = unsafe { factory.CreateWicBitmapRenderTarget(&bitmap, &properties)? };
+        unsafe {
+            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        }
+        let formats = Formats::new(&dwrite)?;
+        let brushes = Brushes::new(&rt)?;
 
         let dc = unsafe { CreateCompatibleDC(None) };
         if dc.is_invalid() {
@@ -811,57 +854,43 @@ impl Renderer {
             };
         let old = unsafe { SelectObject(dc, HGDIOBJ(dib.0)) };
 
-        let build = || -> Result<(ID2D1DCRenderTarget, Formats, Brushes)> {
-            let properties = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: dpi,
-                dpiY: dpi,
-                usage: D2D1_RENDER_TARGET_USAGE_NONE,
-                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-            };
-            let rt = unsafe { factory.CreateDCRenderTarget(&properties)? };
-            unsafe {
-                rt.BindDC(
-                    dc,
-                    &RECT {
-                        left: 0,
-                        top: 0,
-                        right: width,
-                        bottom: height,
-                    },
-                )?;
-                rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            }
-            let formats = Formats::new(&dwrite)?;
-            let brushes = Brushes::new(&rt)?;
-            Ok((rt, formats, brushes))
-        };
+        Ok(Self {
+            dc,
+            dib,
+            old,
+            bits: bits.cast::<u8>(),
+            bitmap,
+            rt: Some(rt),
+            formats: Some(formats),
+            brushes: Some(brushes),
+            width,
+            height,
+        })
+    }
 
-        match build() {
-            Ok((rt, formats, brushes)) => Ok(Self {
-                dc,
-                dib,
-                old,
-                rt: Some(rt),
-                formats: Some(formats),
-                brushes: Some(brushes),
-                width,
-                height,
-            }),
-            Err(error) => {
-                unsafe {
-                    SelectObject(dc, old);
-                    let _ = DeleteObject(HGDIOBJ(dib.0));
-                    let _ = DeleteDC(dc);
-                }
-                Err(error)
-            }
+    /// Copia el bitmap de WIC (BGRA premultiplicado) al DIB que presenta ULW.
+    fn copy_to_dib(&self) -> Result<()> {
+        let lock = unsafe {
+            self.bitmap
+                .Lock(std::ptr::null(), WICBitmapLockRead.0 as u32)
+        }?;
+        let stride = unsafe { lock.GetStride()? } as usize;
+        let mut buffer = 0u32;
+        let mut data = std::ptr::null_mut();
+        unsafe {
+            lock.GetDataPointer(&mut buffer, &mut data)?;
         }
+
+        let row_bytes = self.width as usize * 4;
+        if data.is_null() || stride < row_bytes {
+            return Err(Error::from_thread());
+        }
+        for row in 0..self.height as usize {
+            let src = unsafe { data.add(row * stride) };
+            let dst = unsafe { self.bits.add(row * row_bytes) };
+            unsafe { std::ptr::copy_nonoverlapping(src, dst, row_bytes) };
+        }
+        Ok(())
     }
 }
 
@@ -947,7 +976,7 @@ struct Brushes {
 }
 
 impl Brushes {
-    fn new(rt: &ID2D1DCRenderTarget) -> Result<Self> {
+    fn new(rt: &ID2D1RenderTarget) -> Result<Self> {
         Ok(Self {
             card: brush(rt, ui::CARD_BG)?,
             border: brush(rt, ui::CARD_BORDER)?,
@@ -961,6 +990,6 @@ impl Brushes {
     }
 }
 
-fn brush(rt: &ID2D1DCRenderTarget, hex: u32) -> Result<ID2D1SolidColorBrush> {
+fn brush(rt: &ID2D1RenderTarget, hex: u32) -> Result<ID2D1SolidColorBrush> {
     unsafe { rt.CreateSolidColorBrush(&ui::color(hex), None) }
 }
