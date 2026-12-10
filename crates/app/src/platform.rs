@@ -4,7 +4,6 @@
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -23,8 +22,6 @@ use crate::tray;
 /// Crea la ventana oculta y corre el bucle de mensajes hasta salir.
 pub fn run() -> Result<()> {
     unsafe {
-        // WIC (el bitmap del aviso) necesita COM en este hilo.
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         let hinstance = HINSTANCE(GetModuleHandleW(None)?.0);
