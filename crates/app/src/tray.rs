@@ -17,6 +17,7 @@ const CMD_SHORT: usize = 1;
 const CMD_LONG: usize = 2;
 const CMD_TOGGLE: usize = 3;
 const CMD_EXIT: usize = 4;
+const CMD_INFO: usize = 5;
 
 /// Acción elegida en el menú contextual.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +88,7 @@ pub fn show_menu(hwnd: HWND, paused: bool, pending: u32, can_break: bool) -> Opt
                 format!("{pending} pendientes")
             };
             let wide: Vec<u16> = label.encode_utf16().chain([0]).collect();
-            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(wide.as_ptr()));
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, CMD_INFO, PCWSTR(wide.as_ptr()));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         }
 
