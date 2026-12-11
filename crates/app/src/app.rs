@@ -15,6 +15,7 @@ use crate::icons::TrayIcons;
 use crate::log;
 use crate::signals::Poller;
 use crate::sound;
+use crate::tips;
 use crate::tray::{self, MenuCommand};
 
 /// Identificador del `SetTimer` de 1 s.
@@ -38,6 +39,8 @@ pub struct App {
     dialog: Option<Box<Dialog>>,
     /// Señales del sistema consultadas en cada tick.
     signals: Poller,
+    /// Elige el tip que se muestra en cada descanso.
+    tips: tips::Picker,
     /// El próximo `ShowBreak` es la reaparición de un descanso pospuesto (R8).
     postponed: bool,
 }
@@ -65,6 +68,7 @@ impl App {
             last_paused: false,
             dialog: None,
             signals: Poller::new(),
+            tips: tips::Picker::new(),
             postponed: false,
         })
     }
@@ -82,6 +86,17 @@ impl App {
 
     pub fn is_paused(&self) -> bool {
         self.engine.status(self.now()).paused
+    }
+
+    /// Pendientes actuales (para el menú y la bandeja).
+    pub fn pending_slots(&self) -> u32 {
+        self.engine.status(self.now()).pending_slots
+    }
+
+    /// ¿Se puede iniciar un descanso ahora (ni pausa ni descanso en curso)?
+    pub fn can_take_break(&self) -> bool {
+        let status = self.engine.status(self.now());
+        !status.paused && status.active_break.is_none()
     }
 
     /// Tick de 1 s: alimenta al motor, actualiza el aviso y la bandeja.
@@ -138,26 +153,37 @@ impl App {
         match command {
             Some(MenuCommand::TogglePause) => {
                 let now = self.now();
-                let event = if self.engine.status(now).paused {
+                let was_paused = self.engine.status(now).paused;
+                let event = if was_paused {
                     Event::Resume { now }
                 } else {
                     Event::Pause { now }
                 };
                 let actions = self.engine.handle(event);
                 self.apply(actions);
+
+                if was_paused {
+                    // Al reanudar vuelve el resumen de pendientes, si lo había.
+                    let status = self.engine.status(now);
+                    if status.pending_slots > 0 && status.active_break.is_none() {
+                        self.show_summary(
+                            status.pending_slots,
+                            BreakKind::for_slots(status.pending_slots),
+                        );
+                    }
+                } else if self
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.is_summary())
+                {
+                    // En pausa el aviso de pendientes se oculta para no quedar
+                    // bloqueado con el canje deshabilitado.
+                    self.close_dialog();
+                }
                 self.update_tray();
             }
-            Some(MenuCommand::TestBreak) => {
-                let now = self.now();
-                let status = self.engine.status(now);
-                if !status.paused && status.active_break.is_none() {
-                    let actions = self.engine.handle(Event::PreviewBreak {
-                        now,
-                        kind: BreakKind::Short,
-                    });
-                    self.apply(actions);
-                }
-            }
+            Some(MenuCommand::TakeShort) => self.take_break_now(BreakKind::Short),
+            Some(MenuCommand::TakeLong) => self.take_break_now(BreakKind::Long),
             Some(MenuCommand::Exit) => {
                 // Se cierra en WM_CLOSE, fuera de este préstamo mutable.
                 unsafe {
@@ -166,6 +192,18 @@ impl App {
             }
             None => {}
         }
+    }
+
+    /// R12/R13: "Descansar ahora" desde la bandeja.
+    fn take_break_now(&mut self, kind: BreakKind) {
+        let now = self.now();
+        let status = self.engine.status(now);
+        if status.paused || status.active_break.is_some() {
+            return;
+        }
+        let actions = self.engine.handle(Event::TakeBreakNow { now, kind });
+        self.apply(actions);
+        self.update_tray();
     }
 
     /// Eventos que llegan de la ventana del aviso.
@@ -187,6 +225,16 @@ impl App {
                     Event::PressSkip { now }
                 };
                 let actions = self.engine.handle(event);
+                self.apply(actions);
+            }
+            dialog::EVENT_REDEEM => {
+                let now = self.now();
+                let status = self.engine.status(now);
+                if status.paused || status.active_break.is_some() || status.pending_slots == 0 {
+                    return;
+                }
+                let kind = BreakKind::for_slots(status.pending_slots);
+                let actions = self.engine.handle(Event::TakeBreakNow { now, kind });
                 self.apply(actions);
             }
             dialog::EVENT_CLOSED => {
@@ -232,6 +280,10 @@ impl App {
                 Action::HideBreak => self.close_dialog(),
                 Action::PlayStartSound => sound::start(),
                 Action::PlayEndSound => sound::end(),
+                Action::PlayAlertSound => sound::alert(),
+                Action::ShowPendingSummary { slots, suggested } => {
+                    self.show_summary(*slots, *suggested)
+                }
                 _ => {}
             }
         }
@@ -241,15 +293,40 @@ impl App {
         let postponed = self.postponed && !can_postpone;
         self.postponed = false;
 
-        // Si quedara uno abierto (no debería), se descarta sin animación.
-        self.dialog = None;
-
         let spec = dialog::Spec {
             kind,
             can_postpone,
             postponed,
             total: self.config.duration(kind),
+            tip: self.tips.next().to_string(),
+            summary: None,
         };
+        self.open_dialog(spec);
+    }
+
+    /// R11: resumen de pendientes al salir de pantalla completa.
+    fn show_summary(&mut self, slots: u32, suggested: BreakKind) {
+        if let Some(dialog) = self.dialog.as_mut()
+            && dialog.is_summary()
+        {
+            dialog.set_summary(slots, suggested);
+            return;
+        }
+
+        let spec = dialog::Spec {
+            kind: suggested,
+            can_postpone: false,
+            postponed: false,
+            total: Duration::ZERO,
+            tip: self.tips.next().to_string(),
+            summary: Some(dialog::Summary { slots, suggested }),
+        };
+        self.open_dialog(spec);
+    }
+
+    fn open_dialog(&mut self, spec: dialog::Spec) {
+        // Si quedara uno abierto (no debería), se descarta sin animación.
+        self.dialog = None;
         match Dialog::new(self.hwnd, spec) {
             Ok(mut dialog) => {
                 dialog.show();
@@ -275,12 +352,27 @@ impl App {
 
         match status.active_break {
             Some(progress) => {
-                if let Some(dialog) = self.dialog.as_mut() {
+                if let Some(dialog) = self.dialog.as_mut()
+                    && !dialog.is_summary()
+                {
                     dialog.set_remaining(progress.remaining);
                 }
             }
             None => {
-                if self.dialog.is_some() {
+                let summary = self
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.is_summary());
+                if summary {
+                    if status.pending_slots == 0 {
+                        self.close_dialog();
+                    } else if let Some(dialog) = self.dialog.as_mut() {
+                        dialog.set_summary(
+                            status.pending_slots,
+                            BreakKind::for_slots(status.pending_slots),
+                        );
+                    }
+                } else if self.dialog.is_some() {
                     self.close_dialog();
                 }
             }
@@ -299,10 +391,12 @@ impl App {
 
         let minutes = status.next_break_in().as_secs().div_ceil(60);
         if status.pending_slots > 0 {
-            format!(
-                "Eye Break · {} pendientes · Próximo en {} min",
-                status.pending_slots, minutes
-            )
+            let pending = if status.pending_slots == 1 {
+                "1 pendiente".to_string()
+            } else {
+                format!("{} pendientes", status.pending_slots)
+            };
+            format!("Eye Break · {pending} · Próximo en {minutes} min")
         } else {
             format!("Eye Break · Próximo descanso en {minutes} min")
         }

@@ -6,23 +6,26 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, MF_SEPARATOR, MF_STRING,
-    PostMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, PostMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenu, WM_NULL,
 };
 use windows::core::{PCWSTR, w};
 
 const TRAY_ID: u32 = 1;
-const CMD_TOGGLE: usize = 1;
-const CMD_EXIT: usize = 2;
-const CMD_TEST: usize = 3;
+const CMD_SHORT: usize = 1;
+const CMD_LONG: usize = 2;
+const CMD_TOGGLE: usize = 3;
+const CMD_EXIT: usize = 4;
 
 /// Acción elegida en el menú contextual.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuCommand {
     TogglePause,
-    /// Temporal (Fase 3): muestra el aviso sin esperar al motor.
-    TestBreak,
+    /// R12: descanso corto (limpia 1 pendiente).
+    TakeShort,
+    /// R12: descanso largo (limpia todos).
+    TakeLong,
     Exit,
 }
 
@@ -73,13 +76,32 @@ pub fn remove(hwnd: HWND) {
 ///
 /// No recibe `&mut App` a propósito: `TrackPopupMenu` ejecuta su propio bucle
 /// de mensajes y puede reentrar en el procedimiento de ventana.
-pub fn show_menu(hwnd: HWND, paused: bool) -> Option<MenuCommand> {
+pub fn show_menu(hwnd: HWND, paused: bool, pending: u32, can_break: bool) -> Option<MenuCommand> {
     unsafe {
         let menu = CreatePopupMenu().ok()?;
 
+        if pending > 0 {
+            let label = if pending == 1 {
+                "1 pendiente".to_string()
+            } else {
+                format!("{pending} pendientes")
+            };
+            let wide: Vec<u16> = label.encode_utf16().chain([0]).collect();
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(wide.as_ptr()));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
+
+        let break_flags = if can_break {
+            MF_STRING
+        } else {
+            MF_STRING | MF_GRAYED
+        };
+        let _ = AppendMenuW(menu, break_flags, CMD_SHORT, w!("Descansar 20 s"));
+        let _ = AppendMenuW(menu, break_flags, CMD_LONG, w!("Descansar 5 min"));
+
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let toggle = if paused { w!("Reanudar") } else { w!("Pausar") };
         let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE, toggle);
-        let _ = AppendMenuW(menu, MF_STRING, CMD_TEST, w!("Probar aviso"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, w!("Salir"));
 
@@ -101,8 +123,9 @@ pub fn show_menu(hwnd: HWND, paused: bool) -> Option<MenuCommand> {
         let _ = DestroyMenu(menu);
 
         match command.0 as usize {
+            CMD_SHORT => Some(MenuCommand::TakeShort),
+            CMD_LONG => Some(MenuCommand::TakeLong),
             CMD_TOGGLE => Some(MenuCommand::TogglePause),
-            CMD_TEST => Some(MenuCommand::TestBreak),
             CMD_EXIT => Some(MenuCommand::Exit),
             _ => None,
         }

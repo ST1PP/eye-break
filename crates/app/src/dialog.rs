@@ -65,6 +65,8 @@ use crate::ui;
 pub const EVENT_SKIP: u32 = 1;
 pub const EVENT_POSTPONE: u32 = 2;
 pub const EVENT_CLOSED: u32 = 3;
+/// R11: canje de los pendientes desde el aviso de resumen.
+pub const EVENT_REDEEM: u32 = 4;
 
 // Geometría en DIPs (se escala con el DPI del monitor).
 const CARD_W: f32 = 380.0;
@@ -91,7 +93,18 @@ const ANIM_TIMER: usize = 1;
 const FRAME_MS: u32 = 16;
 const FADE_MS: f32 = 150.0;
 
+/// Ancho del botón del aviso de pendientes.
+const REDEEM_W: f32 = 156.0;
+const REDEEM_X: f32 = CARD_W - PAD - REDEEM_W;
+
 const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// R11: resumen de pendientes al salir de pantalla completa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Summary {
+    pub slots: u32,
+    pub suggested: BreakKind,
+}
 
 /// Datos para abrir el aviso.
 pub struct Spec {
@@ -99,12 +112,17 @@ pub struct Spec {
     pub can_postpone: bool,
     pub postponed: bool,
     pub total: Duration,
+    /// Tip que se muestra en el aviso.
+    pub tip: String,
+    /// Si está presente, el aviso es el resumen de pendientes (R11).
+    pub summary: Option<Summary>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hit {
     Postpone,
     Skip,
+    Redeem,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -122,6 +140,8 @@ pub struct Dialog {
     can_postpone: bool,
     postponed: bool,
     total: Duration,
+    tip: String,
+    summary: Option<Summary>,
     remaining: Duration,
     x: i32,
     y: i32,
@@ -182,6 +202,8 @@ impl Dialog {
             can_postpone: spec.can_postpone,
             postponed: spec.postponed,
             total: spec.total,
+            tip: spec.tip,
+            summary: spec.summary,
             remaining: spec.total,
             x,
             y,
@@ -239,6 +261,19 @@ impl Dialog {
     pub fn set_remaining(&mut self, remaining: Duration) {
         if remaining.as_secs() != self.remaining.as_secs() {
             self.remaining = remaining;
+            self.paint();
+        }
+    }
+
+    /// ¿Es el aviso de pendientes (R11)?
+    pub fn is_summary(&self) -> bool {
+        self.summary.is_some()
+    }
+
+    /// Actualiza el resumen si cambió el número de pendientes.
+    pub fn set_summary(&mut self, slots: u32, suggested: BreakKind) {
+        if self.summary != Some(Summary { slots, suggested }) {
+            self.summary = Some(Summary { slots, suggested });
             self.paint();
         }
     }
@@ -315,6 +350,12 @@ impl Dialog {
         let x = x as f32 / self.scale;
         let y = y as f32 / self.scale;
         if (ROW_Y..=ROW_Y + ROW_H).contains(&y) {
+            if self.summary.is_some() {
+                if (REDEEM_X..=REDEEM_X + REDEEM_W).contains(&x) {
+                    return Some(Hit::Redeem);
+                }
+                return None;
+            }
             if self.can_postpone && (PILL_X..=PILL_X + PILL_W).contains(&x) {
                 return Some(Hit::Postpone);
             }
@@ -386,6 +427,7 @@ impl Dialog {
             let code = match hit {
                 Some(Hit::Postpone) => EVENT_POSTPONE,
                 Some(Hit::Skip) => EVENT_SKIP,
+                Some(Hit::Redeem) => EVENT_REDEEM,
                 None => return,
             };
             unsafe {
@@ -412,7 +454,21 @@ impl Dialog {
             return;
         };
 
-        let (title, body, hint) = copy(self.kind, self.total);
+        let (title, body) = match self.summary {
+            Some(summary) => (
+                "Descansos pendientes".to_string(),
+                format!(
+                    "Tienes {} pendiente{}",
+                    summary.slots,
+                    if summary.slots == 1 { "" } else { "s" }
+                ),
+            ),
+            None => copy(self.kind, self.total),
+        };
+        let hint = match self.summary {
+            Some(_) => "Descansa ahora para recuperarlos.",
+            None => self.tip.as_str(),
+        };
         let seconds = self.remaining.as_secs();
         let countdown = format!("{}:{:02}", seconds / 60, seconds % 60);
         let total = self.total.as_secs_f32().max(1.0);
@@ -476,51 +532,14 @@ impl Dialog {
                 &brushes.muted,
             );
 
-            if self.postponed {
-                let badge_x = CARD_W - PAD - BADGE_W;
-                ui::fill_rounded(
-                    rt,
-                    &brushes.track,
-                    badge_x,
-                    14.0,
-                    BADGE_W,
-                    BADGE_H,
-                    BADGE_H / 2.0,
-                );
-                ui::text(
-                    rt,
-                    "Pospuesto",
-                    &formats.badge,
-                    badge_x,
-                    14.0,
-                    BADGE_W,
-                    BADGE_H,
-                    &brushes.muted,
-                );
-            }
-
-            ui::fill_rounded(rt, &brushes.track, PAD, BAR_Y, INNER_W, BAR_H, BAR_H / 2.0);
-            ui::fill_rounded(rt, &brushes.amber, PAD, BAR_Y, fill, BAR_H, BAR_H / 2.0);
-
-            ui::text(
-                rt,
-                &countdown,
-                &formats.countdown,
-                PAD,
-                ROW_Y,
-                150.0,
-                ROW_H,
-                &brushes.amber,
-            );
-
-            if self.can_postpone {
-                if self.hovered == Some(Hit::Postpone) {
+            if let Some(summary) = self.summary {
+                if self.hovered == Some(Hit::Redeem) {
                     ui::fill_rounded(
                         rt,
                         &brushes.track,
-                        PILL_X,
+                        REDEEM_X,
                         ROW_Y,
-                        PILL_W,
+                        REDEEM_W,
                         ROW_H,
                         ROW_H / 2.0,
                     );
@@ -528,40 +547,111 @@ impl Dialog {
                 ui::stroke_rounded(
                     rt,
                     &brushes.button_border,
-                    PILL_X + 0.5,
+                    REDEEM_X + 0.5,
                     ROW_Y + 0.5,
-                    PILL_W - 1.0,
+                    REDEEM_W - 1.0,
                     ROW_H - 1.0,
                     ROW_H / 2.0,
                     1.0,
                 );
                 ui::text(
                     rt,
-                    "Posponer",
+                    redeem_label(summary.suggested),
                     &formats.button,
-                    PILL_X,
+                    REDEEM_X,
                     ROW_Y,
-                    PILL_W,
+                    REDEEM_W,
                     ROW_H,
                     &brushes.body,
                 );
-            }
-
-            let skip_brush = if self.hovered == Some(Hit::Skip) {
-                &brushes.body
             } else {
-                &brushes.muted
-            };
-            ui::text(
-                rt,
-                "Saltar",
-                &formats.button,
-                SKIP_X,
-                ROW_Y,
-                SKIP_W,
-                ROW_H,
-                skip_brush,
-            );
+                if self.postponed {
+                    let badge_x = CARD_W - PAD - BADGE_W;
+                    ui::fill_rounded(
+                        rt,
+                        &brushes.track,
+                        badge_x,
+                        14.0,
+                        BADGE_W,
+                        BADGE_H,
+                        BADGE_H / 2.0,
+                    );
+                    ui::text(
+                        rt,
+                        "Pospuesto",
+                        &formats.badge,
+                        badge_x,
+                        14.0,
+                        BADGE_W,
+                        BADGE_H,
+                        &brushes.muted,
+                    );
+                }
+
+                ui::fill_rounded(rt, &brushes.track, PAD, BAR_Y, INNER_W, BAR_H, BAR_H / 2.0);
+                ui::fill_rounded(rt, &brushes.amber, PAD, BAR_Y, fill, BAR_H, BAR_H / 2.0);
+
+                ui::text(
+                    rt,
+                    &countdown,
+                    &formats.countdown,
+                    PAD,
+                    ROW_Y,
+                    150.0,
+                    ROW_H,
+                    &brushes.amber,
+                );
+
+                if self.can_postpone {
+                    if self.hovered == Some(Hit::Postpone) {
+                        ui::fill_rounded(
+                            rt,
+                            &brushes.track,
+                            PILL_X,
+                            ROW_Y,
+                            PILL_W,
+                            ROW_H,
+                            ROW_H / 2.0,
+                        );
+                    }
+                    ui::stroke_rounded(
+                        rt,
+                        &brushes.button_border,
+                        PILL_X + 0.5,
+                        ROW_Y + 0.5,
+                        PILL_W - 1.0,
+                        ROW_H - 1.0,
+                        ROW_H / 2.0,
+                        1.0,
+                    );
+                    ui::text(
+                        rt,
+                        "Posponer",
+                        &formats.button,
+                        PILL_X,
+                        ROW_Y,
+                        PILL_W,
+                        ROW_H,
+                        &brushes.body,
+                    );
+                }
+
+                let skip_brush = if self.hovered == Some(Hit::Skip) {
+                    &brushes.body
+                } else {
+                    &brushes.muted
+                };
+                ui::text(
+                    rt,
+                    "Saltar",
+                    &formats.button,
+                    SKIP_X,
+                    ROW_Y,
+                    SKIP_W,
+                    ROW_H,
+                    skip_brush,
+                );
+            }
 
             let _ = rt.EndDraw(None, None);
         }
@@ -624,25 +714,31 @@ impl Drop for Dialog {
     }
 }
 
-fn copy(kind: BreakKind, total: Duration) -> (String, String, &'static str) {
+fn copy(kind: BreakKind, total: Duration) -> (String, String) {
     let seconds = total.as_secs();
     let minutes = seconds.div_ceil(60);
     match kind {
         BreakKind::Short => (
             "Descanso corto".to_string(),
             format!("Mira algo a lo lejos por {seconds} seg"),
-            "Parpadea varias veces con calma.",
         ),
         BreakKind::Long => (
             "Descanso largo".to_string(),
             format!("Levántate, estira y toma agua · {minutes} min"),
-            "Gira el cuello despacio, 5 veces por lado.",
         ),
         BreakKind::Intermediate => (
             "Descanso intermedio".to_string(),
             format!("Mira algo a lo lejos durante {minutes} min"),
-            "Suelta los hombros y respira despacio.",
         ),
+    }
+}
+
+/// Texto del botón de canje según el descanso sugerido (R11).
+fn redeem_label(kind: BreakKind) -> &'static str {
+    match kind {
+        BreakKind::Short => "Descansar 20 s",
+        BreakKind::Intermediate => "Descansar 2 min",
+        BreakKind::Long => "Descansar 5 min",
     }
 }
 

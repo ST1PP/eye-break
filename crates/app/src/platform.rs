@@ -113,8 +113,11 @@ unsafe extern "system" fn window_proc(
             WM_TRAY_CALLBACK => {
                 let event = lparam.0 as u32;
                 if event == WM_RBUTTONUP || event == WM_CONTEXTMENU || event == WM_LBUTTONUP {
-                    let paused = unsafe { (*ptr).is_paused() };
-                    let command = tray::show_menu(hwnd, paused);
+                    let (paused, pending, can_break) = unsafe {
+                        let app = &*ptr;
+                        (app.is_paused(), app.pending_slots(), app.can_take_break())
+                    };
+                    let command = tray::show_menu(hwnd, paused, pending, can_break);
                     unsafe { (*ptr).on_menu(command) };
                 }
                 return LRESULT(0);

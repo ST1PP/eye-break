@@ -19,6 +19,8 @@ mod signals;
 #[cfg(windows)]
 mod sound;
 #[cfg(windows)]
+mod tips;
+#[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod ui;

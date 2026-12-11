@@ -21,6 +21,15 @@ impl BreakKind {
         }
     }
 
+    /// Descanso que corresponde a una cantidad de espacios pendientes (R11).
+    pub const fn for_slots(slots: u32) -> Self {
+        match slots {
+            0 | 1 => Self::Short,
+            2 => Self::Intermediate,
+            _ => Self::Long,
+        }
+    }
+
     /// Texto para la interfaz.
     pub const fn label(self) -> &'static str {
         match self {
@@ -115,8 +124,6 @@ pub enum Event {
     DialogFinished { now: Duration },
     /// "Descansar ahora" o canje de pendientes.
     TakeBreakNow { now: Duration, kind: BreakKind },
-    /// Solo para la prueba manual del aviso (temporal, se quita en Fase 5).
-    PreviewBreak { now: Duration, kind: BreakKind },
     /// R14: pausar.
     Pause { now: Duration },
     /// R14: reanudar.
@@ -139,7 +146,6 @@ impl Event {
             | Self::PressPostpone { now }
             | Self::DialogFinished { now }
             | Self::TakeBreakNow { now, .. }
-            | Self::PreviewBreak { now, .. }
             | Self::Pause { now }
             | Self::Resume { now } => now,
         }

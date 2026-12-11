@@ -146,7 +146,7 @@ impl Engine {
                     if self.pending_slots > 0 {
                         out.push(Action::ShowPendingSummary {
                             slots: self.pending_slots,
-                            suggested: suggested_kind(self.pending_slots),
+                            suggested: BreakKind::for_slots(self.pending_slots),
                         });
                     }
                 }
@@ -223,15 +223,6 @@ impl Engine {
                         BreakKind::Long => self.pending_slots = 0,
                     }
                     self.start_break(kind, false, now, &mut out);
-                }
-            }
-
-            Event::PreviewBreak { now, kind } => {
-                // Temporal (Fase 3): muestra el aviso con "Posponer" aunque no
-                // haya señales reales todavía. Reemplaza cualquier fase previa.
-                if !self.paused {
-                    self.phase = Phase::Running;
-                    self.start_break(kind, true, now, &mut out);
                 }
             }
 
@@ -475,13 +466,5 @@ impl Engine {
             Phase::Postponed(p) => p.until = p.until.saturating_add(delta),
             Phase::Running => {}
         }
-    }
-}
-
-fn suggested_kind(slots: u32) -> BreakKind {
-    match slots {
-        0 | 1 => BreakKind::Short,
-        2 => BreakKind::Intermediate,
-        _ => BreakKind::Long,
     }
 }
