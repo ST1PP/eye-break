@@ -87,6 +87,11 @@ impl Engine {
         &self.cfg
     }
 
+    /// Sustituye la configuración en caliente (Fase 6).
+    pub fn set_config(&mut self, cfg: Config) {
+        self.cfg = cfg;
+    }
+
     /// Estado para la bandeja, el panel y los tests.
     pub fn status(&self, now: Duration) -> Status {
         let active_break = match self.phase {
@@ -377,13 +382,13 @@ impl Engine {
                 self.usage_short = ZERO;
                 self.usage_long = ZERO;
                 self.pending_slots = self.pending_slots.saturating_add(BreakKind::Long.slots());
-                if self.cfg.sound_enabled {
+                if self.cfg.sound_enabled && self.cfg.alert_in_fullscreen {
                     out.push(Action::PlayAlertSound);
                 }
             } else if self.usage_short >= self.cfg.short_every {
                 self.usage_short = ZERO;
                 self.pending_slots = self.pending_slots.saturating_add(BreakKind::Short.slots());
-                if self.cfg.sound_enabled {
+                if self.cfg.sound_enabled && self.cfg.alert_in_fullscreen {
                     out.push(Action::PlayAlertSound);
                 }
             }

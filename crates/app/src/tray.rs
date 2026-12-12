@@ -18,6 +18,7 @@ const CMD_LONG: usize = 2;
 const CMD_TOGGLE: usize = 3;
 const CMD_EXIT: usize = 4;
 const CMD_INFO: usize = 5;
+const CMD_SETTINGS: usize = 6;
 
 /// Acción elegida en el menú contextual.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,8 @@ pub enum MenuCommand {
     TakeShort,
     /// R12: descanso largo (limpia todos).
     TakeLong,
+    /// Abre el panel de configuración.
+    Settings,
     Exit,
 }
 
@@ -77,7 +80,14 @@ pub fn remove(hwnd: HWND) {
 ///
 /// No recibe `&mut App` a propósito: `TrackPopupMenu` ejecuta su propio bucle
 /// de mensajes y puede reentrar en el procedimiento de ventana.
-pub fn show_menu(hwnd: HWND, paused: bool, pending: u32, can_break: bool) -> Option<MenuCommand> {
+pub fn show_menu(
+    hwnd: HWND,
+    paused: bool,
+    pending: u32,
+    can_break: bool,
+    short: std::time::Duration,
+    long: std::time::Duration,
+) -> Option<MenuCommand> {
     unsafe {
         let menu = CreatePopupMenu().ok()?;
 
@@ -97,9 +107,15 @@ pub fn show_menu(hwnd: HWND, paused: bool, pending: u32, can_break: bool) -> Opt
         } else {
             MF_STRING | MF_GRAYED
         };
-        let _ = AppendMenuW(menu, break_flags, CMD_SHORT, w!("Descansar 20 s"));
-        let _ = AppendMenuW(menu, break_flags, CMD_LONG, w!("Descansar 5 min"));
+        let short_label = duration_label(short);
+        let long_label = duration_label(long);
+        let short_wide: Vec<u16> = short_label.encode_utf16().chain([0]).collect();
+        let long_wide: Vec<u16> = long_label.encode_utf16().chain([0]).collect();
+        let _ = AppendMenuW(menu, break_flags, CMD_SHORT, PCWSTR(short_wide.as_ptr()));
+        let _ = AppendMenuW(menu, break_flags, CMD_LONG, PCWSTR(long_wide.as_ptr()));
 
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Configuración..."));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let toggle = if paused { w!("Reanudar") } else { w!("Pausar") };
         let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE, toggle);
@@ -127,8 +143,18 @@ pub fn show_menu(hwnd: HWND, paused: bool, pending: u32, can_break: bool) -> Opt
             CMD_SHORT => Some(MenuCommand::TakeShort),
             CMD_LONG => Some(MenuCommand::TakeLong),
             CMD_TOGGLE => Some(MenuCommand::TogglePause),
+            CMD_SETTINGS => Some(MenuCommand::Settings),
             CMD_EXIT => Some(MenuCommand::Exit),
             _ => None,
         }
+    }
+}
+
+fn duration_label(duration: std::time::Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds < 60 {
+        format!("Descansar {seconds} s")
+    } else {
+        format!("Descansar {} min", seconds.div_ceil(60))
     }
 }

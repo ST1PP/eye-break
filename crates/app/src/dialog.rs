@@ -5,23 +5,17 @@
 //! esquinas redondeadas sin robar el foco.
 
 use std::cell::Cell;
-use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use eyebreak_engine::BreakKind;
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+use windows::Win32::Foundation::{
+    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
-    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
-    ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
-};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::{ID2D1RenderTarget, ID2D1SolidColorBrush};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -29,18 +23,10 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_NO_WRAP,
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-    GetMonitorInfoW, HBITMAP, HBRUSH, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, ReleaseDC, ScreenToClient, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, GetDC, GetMonitorInfoW, HBRUSH,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, ScreenToClient,
 };
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
-    WICBitmapCacheOnLoad, WICBitmapLockRead,
-};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -59,6 +45,7 @@ use windows::core::{Error, PCWSTR, Result, w};
 
 use crate::app::WM_DIALOG_EVENT;
 use crate::log;
+use crate::settings::Corner;
 use crate::ui;
 
 /// Códigos que el diálogo envía a la ventana oculta.
@@ -116,6 +103,10 @@ pub struct Spec {
     pub tip: String,
     /// Si está presente, el aviso es el resumen de pendientes (R11).
     pub summary: Option<Summary>,
+    /// Esquina del monitor donde se coloca.
+    pub corner: Corner,
+    /// Opacidad del fondo (0..1); el texto queda opaco (D-016).
+    pub opacity: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +133,7 @@ pub struct Dialog {
     total: Duration,
     tip: String,
     summary: Option<Summary>,
+    opacity: f32,
     remaining: Duration,
     x: i32,
     y: i32,
@@ -156,7 +148,9 @@ pub struct Dialog {
     closing: bool,
     closed: bool,
     hand: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
-    renderer: Option<Renderer>,
+    renderer: Option<ui::render::Renderer>,
+    formats: Option<Formats>,
+    brushes: Option<Brushes>,
     graphics_error: Cell<bool>,
 }
 
@@ -183,9 +177,27 @@ impl Dialog {
             )?
         };
 
-        let (x, y, width, height, dpi) = place();
-        let renderer = match Renderer::new(width, height, dpi) {
+        let (x, y, width, height, dpi) = place(spec.corner);
+        let mut renderer = match ui::render::Renderer::new(width, height) {
             Ok(renderer) => renderer,
+            Err(error) => {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return Err(error);
+            }
+        };
+        let graphics = (|| -> Result<(Formats, Brushes)> {
+            renderer.create_target(dpi)?;
+            let dwrite: IDWriteFactory =
+                unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+            let formats = Formats::new(&dwrite)?;
+            let rt = renderer.rt.as_ref().ok_or_else(Error::from_thread)?;
+            let brushes = Brushes::new(rt)?;
+            Ok((formats, brushes))
+        })();
+        let (formats, brushes) = match graphics {
+            Ok(pair) => pair,
             Err(error) => {
                 unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -204,6 +216,7 @@ impl Dialog {
             total: spec.total,
             tip: spec.tip,
             summary: spec.summary,
+            opacity: spec.opacity,
             remaining: spec.total,
             x,
             y,
@@ -219,6 +232,8 @@ impl Dialog {
             closed: false,
             hand,
             renderer: Some(renderer),
+            formats: Some(formats),
+            brushes: Some(brushes),
             graphics_error: Cell::new(false),
         });
 
@@ -274,6 +289,15 @@ impl Dialog {
     pub fn set_summary(&mut self, slots: u32, suggested: BreakKind) {
         if self.summary != Some(Summary { slots, suggested }) {
             self.summary = Some(Summary { slots, suggested });
+            self.paint();
+        }
+    }
+
+    /// Ajusta la opacidad del fondo sin tocar el texto (D-016).
+    pub fn set_opacity(&mut self, opacity: f32) {
+        let opacity = opacity.clamp(0.1, 1.0);
+        if (opacity - self.opacity).abs() > 0.001 {
+            self.opacity = opacity;
             self.paint();
         }
     }
@@ -443,14 +467,14 @@ impl Dialog {
     }
 
     fn paint(&self) {
-        let Some(renderer) = self.renderer.as_ref() else {
+        let (Some(renderer), Some(formats), Some(brushes)) = (
+            self.renderer.as_ref(),
+            self.formats.as_ref(),
+            self.brushes.as_ref(),
+        ) else {
             return;
         };
-        let (Some(rt), Some(formats), Some(brushes)) = (
-            renderer.rt.as_ref(),
-            renderer.formats.as_ref(),
-            renderer.brushes.as_ref(),
-        ) else {
+        let Some(rt) = renderer.rt.as_ref() else {
             return;
         };
 
@@ -483,6 +507,14 @@ impl Dialog {
                 b: 0.0,
                 a: 0.0,
             }));
+
+            // D-016: el fondo se puede atenuar sin tocar el texto.
+            brushes
+                .card
+                .SetColor(&ui::color_alpha(ui::CARD_BG, self.opacity));
+            brushes
+                .border
+                .SetColor(&ui::color_alpha(ui::CARD_BORDER, self.opacity));
 
             ui::fill_rounded(rt, &brushes.card, 0.0, 0.0, CARD_W, CARD_H, RADIUS);
             ui::stroke_rounded(
@@ -710,6 +742,8 @@ impl Drop for Dialog {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.hwnd);
         }
+        self.brushes = None;
+        self.formats = None;
         self.renderer = None;
     }
 }
@@ -744,7 +778,7 @@ fn redeem_label(kind: BreakKind) -> &'static str {
 
 /// Calcula tamaño y posición en la esquina superior derecha del monitor del
 /// cursor. Devuelve también el DPI efectivo.
-fn place() -> (i32, i32, i32, i32, f32) {
+fn place(corner: Corner) -> (i32, i32, i32, i32, f32) {
     unsafe {
         let mut cursor = POINT::default();
         let _ = GetCursorPos(&mut cursor);
@@ -766,18 +800,27 @@ fn place() -> (i32, i32, i32, i32, f32) {
         let height = (CARD_H * scale).round() as i32;
         let margin = (MARGIN * scale).round() as i32;
 
-        let right = if info.rcWork.right > info.rcWork.left {
-            info.rcWork.right
+        let work = if info.rcWork.right > info.rcWork.left && info.rcWork.bottom > info.rcWork.top {
+            info.rcWork
         } else {
-            width + margin
-        };
-        let top = if info.rcWork.bottom > info.rcWork.top {
-            info.rcWork.top
-        } else {
-            0
+            RECT {
+                left: 0,
+                top: 0,
+                right: width + margin * 2,
+                bottom: height + margin * 2,
+            }
         };
 
-        (right - width - margin, top + margin, width, height, dpi)
+        let x = match corner {
+            Corner::TopRight | Corner::BottomRight => work.right - width - margin,
+            Corner::TopLeft | Corner::BottomLeft => work.left + margin,
+        };
+        let y = match corner {
+            Corner::TopRight | Corner::TopLeft => work.top + margin,
+            Corner::BottomRight | Corner::BottomLeft => work.bottom - height - margin,
+        };
+
+        (x, y, width, height, dpi)
     }
 }
 
@@ -868,141 +911,6 @@ unsafe extern "system" fn window_proc(
 fn point(lparam: LPARAM) -> (i32, i32) {
     let value = lparam.0 as u32;
     ((value & 0xFFFF) as i32, ((value >> 16) & 0xFFFF) as i32)
-}
-
-struct Renderer {
-    dc: HDC,
-    dib: HBITMAP,
-    old: HGDIOBJ,
-    bits: *mut u8,
-    bitmap: IWICBitmap,
-    rt: Option<ID2D1RenderTarget>,
-    formats: Option<Formats>,
-    brushes: Option<Brushes>,
-    width: i32,
-    height: i32,
-}
-
-impl Renderer {
-    fn new(width: i32, height: i32, dpi: f32) -> Result<Self> {
-        let factory: ID2D1Factory =
-            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
-        let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        let wic: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
-
-        let properties = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: dpi,
-            dpiY: dpi,
-            usage: D2D1_RENDER_TARGET_USAGE_NONE,
-            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-        };
-
-        // WIC conserva el alfa premultiplicado; el render target sobre un DC
-        // de GDI lo pierde y el panel sale translúcido.
-        let bitmap = unsafe {
-            wic.CreateBitmap(
-                width as u32,
-                height as u32,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapCacheOnLoad,
-            )
-        }?;
-        let rt = unsafe { factory.CreateWicBitmapRenderTarget(&bitmap, &properties)? };
-        unsafe {
-            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        }
-        let formats = Formats::new(&dwrite)?;
-        let brushes = Brushes::new(&rt)?;
-
-        let dc = unsafe { CreateCompatibleDC(None) };
-        if dc.is_invalid() {
-            return Err(Error::from_thread());
-        }
-
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        let dib =
-            match unsafe { CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) } {
-                Ok(dib) => dib,
-                Err(error) => {
-                    unsafe {
-                        let _ = DeleteDC(dc);
-                    }
-                    return Err(error);
-                }
-            };
-        let old = unsafe { SelectObject(dc, HGDIOBJ(dib.0)) };
-
-        Ok(Self {
-            dc,
-            dib,
-            old,
-            bits: bits.cast::<u8>(),
-            bitmap,
-            rt: Some(rt),
-            formats: Some(formats),
-            brushes: Some(brushes),
-            width,
-            height,
-        })
-    }
-
-    /// Copia el bitmap de WIC (BGRA premultiplicado) al DIB que presenta ULW.
-    fn copy_to_dib(&self) -> Result<()> {
-        let lock = unsafe {
-            self.bitmap
-                .Lock(std::ptr::null(), WICBitmapLockRead.0 as u32)
-        }?;
-        let stride = unsafe { lock.GetStride()? } as usize;
-        let mut buffer = 0u32;
-        let mut data = std::ptr::null_mut();
-        unsafe {
-            lock.GetDataPointer(&mut buffer, &mut data)?;
-        }
-
-        let row_bytes = self.width as usize * 4;
-        if data.is_null() || stride < row_bytes {
-            return Err(Error::from_thread());
-        }
-        for row in 0..self.height as usize {
-            let src = unsafe { data.add(row * stride) };
-            let dst = unsafe { self.bits.add(row * row_bytes) };
-            unsafe { std::ptr::copy_nonoverlapping(src, dst, row_bytes) };
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Renderer {
-    fn drop(&mut self) {
-        self.brushes = None;
-        self.formats = None;
-        self.rt = None;
-        unsafe {
-            SelectObject(self.dc, self.old);
-            let _ = DeleteObject(HGDIOBJ(self.dib.0));
-            let _ = DeleteDC(self.dc);
-        }
-    }
 }
 
 struct Formats {

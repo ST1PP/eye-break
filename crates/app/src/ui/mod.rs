@@ -1,5 +1,7 @@
 //! Tema y primitivas de dibujo compartidas por el aviso y el panel.
 
+pub mod render;
+
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
@@ -20,11 +22,16 @@ pub const BUTTON_BORDER: u32 = 0x4A515B;
 
 /// Convierte `0xRRGGBB` en color opaco de Direct2D.
 pub fn color(hex: u32) -> D2D1_COLOR_F {
+    color_alpha(hex, 1.0)
+}
+
+/// Convierte `0xRRGGBB` con la opacidad indicada (0..1).
+pub fn color_alpha(hex: u32, alpha: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: ((hex >> 16) & 0xFF) as f32 / 255.0,
         g: ((hex >> 8) & 0xFF) as f32 / 255.0,
         b: (hex & 0xFF) as f32 / 255.0,
-        a: 1.0,
+        a: alpha.clamp(0.0, 1.0),
     }
 }
 

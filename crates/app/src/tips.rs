@@ -1,52 +1,169 @@
-//! Tips de descanso. En la Fase 6 se cargarán de `tips.txt`.
+//! Tips de descanso, con categoría (`tips.txt`: `Categoría|texto`).
+
+use std::fs;
+use std::path::PathBuf;
 
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
-/// Lista por defecto (estiramientos, hidratación, postura y vista).
-pub const DEFAULT_TIPS: &[&str] = &[
-    "Parpadea varias veces con calma.",
-    "Mira por la ventana al punto más lejano.",
-    "Gira el cuello despacio, 5 veces por lado.",
-    "Suelta los hombros y respira hondo.",
-    "Estira los brazos por encima de la cabeza.",
-    "Toma un sorbo de agua.",
-    "Relaja la mandíbula y la frente.",
-    "Ponte de pie y camina un poco.",
-    "Ajusta la espalda contra el respaldo.",
-    "Enfoca un objeto lejano durante 20 segundos.",
+use crate::settings;
+
+/// Lista por defecto (vista, estiramientos, hidratación y postura).
+pub const DEFAULT_TIPS: &[(&str, &str)] = &[
+    ("Vista", "Parpadea varias veces con calma."),
+    ("Vista", "Mira por la ventana al punto más lejano."),
+    ("Vista", "Enfoca un objeto lejano durante 20 segundos."),
+    ("Estiramiento", "Gira el cuello despacio, 5 veces por lado."),
+    ("Estiramiento", "Estira los brazos por encima de la cabeza."),
+    ("Estiramiento", "Suelta los hombros y respira hondo."),
+    ("Hidratación", "Toma un sorbo de agua."),
+    ("Hidratación", "Bebe un vaso de agua entero."),
+    ("Postura", "Ajusta la espalda contra el respaldo."),
+    (
+        "Postura",
+        "Apoya los pies en el suelo y relaja la mandíbula.",
+    ),
+    ("Postura", "Revisa la distancia a la pantalla (50 a 70 cm)."),
 ];
 
-/// Elige un tip al azar, evitando repetir el anterior.
-pub struct Picker {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tip {
+    pub category: String,
+    pub text: String,
+}
+
+/// Lista editable de tips y selector aleatorio para cada descanso.
+pub struct Tips {
+    items: Vec<Tip>,
     state: u64,
     last: usize,
 }
 
-impl Default for Picker {
+impl Default for Tips {
     fn default() -> Self {
-        Self::new()
+        Self::defaults()
     }
 }
 
-impl Picker {
-    pub fn new() -> Self {
-        let seed = unsafe { GetTickCount64() };
+impl Tips {
+    pub fn load() -> Self {
+        let mut tips = Self {
+            items: read_file(&settings::tips_path()),
+            state: unsafe { GetTickCount64() } | 1,
+            last: usize::MAX,
+        };
+        if tips.items.is_empty() {
+            tips.items = default_items();
+        }
+        tips
+    }
+
+    pub fn defaults() -> Self {
         Self {
-            state: seed | 1,
+            items: default_items(),
+            state: unsafe { GetTickCount64() } | 1,
             last: usize::MAX,
         }
     }
 
-    pub fn next(&mut self) -> &'static str {
+    pub fn items(&self) -> &[Tip] {
+        &self.items
+    }
+
+    pub fn add(&mut self, text: &str) {
+        // El `|` separa categoría y texto en el archivo.
+        let text = text.trim().replace('|', "·");
+        if text.is_empty() {
+            return;
+        }
+        self.items.push(Tip {
+            category: "General".to_string(),
+            text,
+        });
+        self.save();
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if index < self.items.len() {
+            self.items.remove(index);
+            if self.items.is_empty() {
+                self.items = default_items();
+            }
+            self.save();
+        }
+    }
+
+    pub fn restore(&mut self) {
+        self.items = default_items();
+        self.last = usize::MAX;
+        self.save();
+    }
+
+    /// Elige un tip al azar, evitando repetir el anterior.
+    pub fn pick(&mut self) -> String {
+        if self.items.is_empty() {
+            return String::new();
+        }
         self.state ^= self.state << 13;
         self.state ^= self.state >> 7;
         self.state ^= self.state << 17;
 
-        let mut index = (self.state as usize) % DEFAULT_TIPS.len();
-        if index == self.last {
-            index = (index + 1) % DEFAULT_TIPS.len();
+        let mut index = (self.state as usize) % self.items.len();
+        if index == self.last && self.items.len() > 1 {
+            index = (index + 1) % self.items.len();
         }
         self.last = index;
-        DEFAULT_TIPS[index]
+        self.items[index].text.clone()
     }
+
+    pub fn save(&self) {
+        let path = settings::tips_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let mut contents = String::new();
+        for tip in &self.items {
+            contents.push_str(&format!("{}|{}\n", tip.category, tip.text));
+        }
+        let _ = fs::write(path, contents);
+    }
+}
+
+fn default_items() -> Vec<Tip> {
+    DEFAULT_TIPS
+        .iter()
+        .map(|(category, text)| Tip {
+            category: (*category).to_string(),
+            text: (*text).to_string(),
+        })
+        .collect()
+}
+
+fn read_file(path: &PathBuf) -> Vec<Tip> {
+    let Ok(contents) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    contents
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() {
+                return None;
+            }
+            let (category, text) = match line.split_once('|') {
+                Some((category, text)) => (category.trim(), text.trim()),
+                None => ("General", line),
+            };
+            if text.is_empty() {
+                return None;
+            }
+            Some(Tip {
+                category: if category.is_empty() {
+                    "General".to_string()
+                } else {
+                    category.to_string()
+                },
+                text: text.to_string(),
+            })
+        })
+        .collect()
 }

@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, Result, w};
 
-use crate::app::{App, TIMER_ID, WM_DIALOG_EVENT, WM_TRAY_CALLBACK};
+use crate::app::{App, TIMER_ID, WM_DIALOG_EVENT, WM_PANEL_EVENT, WM_TRAY_CALLBACK};
 use crate::tray;
 
 /// Crea la ventana oculta y corre el bucle de mensajes hasta salir.
@@ -112,12 +112,22 @@ unsafe extern "system" fn window_proc(
 
             WM_TRAY_CALLBACK => {
                 let event = lparam.0 as u32;
-                if event == WM_RBUTTONUP || event == WM_CONTEXTMENU || event == WM_LBUTTONUP {
-                    let (paused, pending, can_break) = unsafe {
+                if event == WM_LBUTTONUP {
+                    // El clic izquierdo abre la configuración (Fase 6).
+                    unsafe { (*ptr).open_panel() };
+                } else if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
+                    let (paused, pending, can_break, short, long) = unsafe {
                         let app = &*ptr;
-                        (app.is_paused(), app.pending_slots(), app.can_take_break())
+                        let (short, long) = app.break_durations();
+                        (
+                            app.is_paused(),
+                            app.pending_slots(),
+                            app.can_take_break(),
+                            short,
+                            long,
+                        )
                     };
-                    let command = tray::show_menu(hwnd, paused, pending, can_break);
+                    let command = tray::show_menu(hwnd, paused, pending, can_break, short, long);
                     unsafe { (*ptr).on_menu(command) };
                 }
                 return LRESULT(0);
@@ -125,6 +135,11 @@ unsafe extern "system" fn window_proc(
 
             WM_DIALOG_EVENT => {
                 unsafe { (*ptr).on_dialog_event(wparam.0 as u32) };
+                return LRESULT(0);
+            }
+
+            WM_PANEL_EVENT => {
+                unsafe { (*ptr).on_panel_event(wparam.0 as u32) };
                 return LRESULT(0);
             }
 

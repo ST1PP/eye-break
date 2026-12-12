@@ -66,6 +66,8 @@ pub struct Config {
     pub input_grace: Duration,
     /// Sonidos de inicio, fin y alerta.
     pub sound_enabled: bool,
+    /// R10: alerta sonora al perder un descanso en pantalla completa.
+    pub alert_in_fullscreen: bool,
 }
 
 impl Default for Config {
@@ -82,6 +84,7 @@ impl Default for Config {
             postpone_for: Duration::from_secs(5 * 60),
             input_grace: Duration::from_secs(1),
             sound_enabled: true,
+            alert_in_fullscreen: true,
         }
     }
 }

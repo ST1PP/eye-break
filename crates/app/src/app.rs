@@ -13,6 +13,8 @@ use windows::core::w;
 use crate::dialog::{self, Dialog};
 use crate::icons::TrayIcons;
 use crate::log;
+use crate::panel::Panel;
+use crate::settings::{self, Settings};
 use crate::signals::Poller;
 use crate::sound;
 use crate::tips;
@@ -24,11 +26,29 @@ pub const TIMER_ID: usize = 1;
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 /// Mensaje con los eventos del diálogo (saltar, posponer, cerrado).
 pub const WM_DIALOG_EVENT: u32 = WM_APP + 2;
+/// Mensaje con los eventos del panel de configuración.
+pub const WM_PANEL_EVENT: u32 = WM_APP + 3;
+
+/// El panel cambió la configuración.
+pub const PANEL_APPLY: u32 = 10;
+/// El panel pidió pausar o reanudar.
+pub const PANEL_PAUSE: u32 = 11;
+/// El panel pidió un descanso corto.
+pub const PANEL_SHORT: u32 = 12;
+/// El panel pidió un descanso largo.
+pub const PANEL_LONG: u32 = 13;
+/// El panel pidió salir de la aplicación.
+pub const PANEL_EXIT: u32 = 14;
+/// El panel se cerró.
+pub const PANEL_CLOSED: u32 = 15;
+/// El panel cambió la lista de tips.
+pub const PANEL_TIPS: u32 = 16;
 
 /// Estado vivo mientras corre el bucle de mensajes.
 pub struct App {
     hwnd: HWND,
     config: Config,
+    settings: Settings,
     engine: Engine,
     start_tick: u64,
     icons: TrayIcons,
@@ -37,10 +57,11 @@ pub struct App {
     last_tip: String,
     last_paused: bool,
     dialog: Option<Box<Dialog>>,
+    panel: Option<Box<Panel>>,
     /// Señales del sistema consultadas en cada tick.
     signals: Poller,
     /// Elige el tip que se muestra en cada descanso.
-    tips: tips::Picker,
+    tips: tips::Tips,
     /// El próximo `ShowBreak` es la reaparición de un descanso pospuesto (R8).
     postponed: bool,
 }
@@ -50,7 +71,11 @@ impl App {
     pub fn new(hwnd: HWND) -> windows::core::Result<Self> {
         let start_tick = unsafe { GetTickCount64() };
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-        let config = Config::default();
+        let settings = Settings::load();
+        if !settings::ini_path().exists() {
+            settings.save();
+        }
+        let config = settings.engine_config();
 
         if unsafe { SetTimer(Some(hwnd), TIMER_ID, 1_000, None) } == 0 {
             return Err(windows::core::Error::from_thread());
@@ -60,6 +85,7 @@ impl App {
             hwnd,
             engine: Engine::new(config.clone()),
             config,
+            settings,
             start_tick,
             icons: TrayIcons::load(),
             taskbar_created,
@@ -67,8 +93,9 @@ impl App {
             last_tip: String::new(),
             last_paused: false,
             dialog: None,
+            panel: None,
             signals: Poller::new(),
-            tips: tips::Picker::new(),
+            tips: tips::Tips::load(),
             postponed: false,
         })
     }
@@ -99,6 +126,11 @@ impl App {
         !status.paused && status.active_break.is_none()
     }
 
+    /// Duraciones configuradas, para las etiquetas del menú.
+    pub fn break_durations(&self) -> (Duration, Duration) {
+        (self.settings.short_duration, self.settings.long_duration)
+    }
+
     /// Tick de 1 s: alimenta al motor, actualiza el aviso y la bandeja.
     pub fn on_tick(&mut self) {
         let now = self.now();
@@ -110,6 +142,7 @@ impl App {
         self.apply(actions);
         self.sync_dialog(now);
         self.update_tray();
+        self.update_panel();
     }
 
     /// La sesión de Windows se bloqueó (`WM_WTSSESSION_CHANGE`).
@@ -128,6 +161,7 @@ impl App {
         self.apply(actions);
         self.sync_dialog(now);
         self.update_tray();
+        self.update_panel();
     }
 
     /// Suspensión o reanudación del equipo (`WM_POWERBROADCAST`).
@@ -146,6 +180,7 @@ impl App {
         self.apply(actions);
         self.sync_dialog(now);
         self.update_tray();
+        self.update_panel();
     }
 
     /// Aplica la acción elegida en el menú.
@@ -181,9 +216,11 @@ impl App {
                     self.close_dialog();
                 }
                 self.update_tray();
+                self.update_panel();
             }
             Some(MenuCommand::TakeShort) => self.take_break_now(BreakKind::Short),
             Some(MenuCommand::TakeLong) => self.take_break_now(BreakKind::Long),
+            Some(MenuCommand::Settings) => self.open_panel(),
             Some(MenuCommand::Exit) => {
                 // Se cierra en WM_CLOSE, fuera de este préstamo mutable.
                 unsafe {
@@ -204,6 +241,85 @@ impl App {
         let actions = self.engine.handle(Event::TakeBreakNow { now, kind });
         self.apply(actions);
         self.update_tray();
+        self.update_panel();
+    }
+
+    /// Abre el panel de configuración (clic en el ícono) o lo trae al frente.
+    pub fn open_panel(&mut self) {
+        if let Some(panel) = self.panel.as_mut() {
+            panel.show();
+            return;
+        }
+        match Panel::new(self.hwnd, self.settings.clone()) {
+            Ok(mut panel) => {
+                let (paused, pending, next, active, can_break) = self.panel_status();
+                panel.set_status(paused, pending, next, active, can_break);
+                panel.show();
+                self.panel = Some(panel);
+            }
+            Err(error) => {
+                log::debug(&format!("[eye-break] no se pudo abrir el panel: {error}"));
+            }
+        }
+    }
+
+    /// Eventos que llegan de la ventana de configuración.
+    pub fn on_panel_event(&mut self, code: u32) {
+        match code {
+            PANEL_APPLY => {
+                if let Some(panel) = self.panel.as_ref() {
+                    let settings = panel.settings().clone();
+                    self.apply_settings(settings);
+                }
+            }
+            PANEL_TIPS => self.tips = tips::Tips::load(),
+            PANEL_PAUSE => self.on_menu(Some(MenuCommand::TogglePause)),
+            PANEL_SHORT => self.on_menu(Some(MenuCommand::TakeShort)),
+            PANEL_LONG => self.on_menu(Some(MenuCommand::TakeLong)),
+            PANEL_EXIT => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
+            PANEL_CLOSED => self.panel = None,
+            _ => {}
+        }
+    }
+
+    fn apply_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+        self.config = self.settings.engine_config();
+        self.engine.set_config(self.config.clone());
+        if let Some(dialog) = self.dialog.as_mut() {
+            dialog.set_opacity(f32::from(self.settings.opacity) / 100.0);
+        }
+        self.update_tray();
+    }
+
+    fn panel_status(&self) -> (bool, u32, Duration, Option<Duration>, bool) {
+        let status = self.engine.status(self.now());
+        let active = status.active_break.map(|progress| progress.remaining);
+        let can_break = !status.paused && status.active_break.is_none();
+        (
+            status.paused,
+            status.pending_slots,
+            status.next_break_in(),
+            active,
+            can_break,
+        )
+    }
+
+    fn update_panel(&mut self) {
+        let status = self.engine.status(self.now());
+        let active = status.active_break.map(|progress| progress.remaining);
+        let can_break = !status.paused && status.active_break.is_none();
+        if let Some(panel) = self.panel.as_mut() {
+            panel.set_status(
+                status.paused,
+                status.pending_slots,
+                status.next_break_in(),
+                active,
+                can_break,
+            );
+        }
     }
 
     /// Eventos que llegan de la ventana del aviso.
@@ -263,6 +379,8 @@ impl App {
 
     /// Quita la bandeja y el temporizador. Idempotente.
     pub fn shutdown(&mut self) {
+        self.panel = None;
+        self.dialog = None;
         if self.tray_added {
             tray::remove(self.hwnd);
             self.tray_added = false;
@@ -278,9 +396,9 @@ impl App {
             match action {
                 Action::ShowBreak { kind, can_postpone } => self.show_dialog(*kind, *can_postpone),
                 Action::HideBreak => self.close_dialog(),
-                Action::PlayStartSound => sound::start(),
-                Action::PlayEndSound => sound::end(),
-                Action::PlayAlertSound => sound::alert(),
+                Action::PlayStartSound => sound::start(self.settings.volume),
+                Action::PlayEndSound => sound::end(self.settings.volume),
+                Action::PlayAlertSound => sound::alert(self.settings.volume),
                 Action::ShowPendingSummary { slots, suggested } => {
                     self.show_summary(*slots, *suggested)
                 }
@@ -298,8 +416,10 @@ impl App {
             can_postpone,
             postponed,
             total: self.config.duration(kind),
-            tip: self.tips.next().to_string(),
+            tip: self.tips.pick(),
             summary: None,
+            corner: self.settings.corner,
+            opacity: f32::from(self.settings.opacity) / 100.0,
         };
         self.open_dialog(spec);
     }
@@ -318,8 +438,10 @@ impl App {
             can_postpone: false,
             postponed: false,
             total: Duration::ZERO,
-            tip: self.tips.next().to_string(),
+            tip: self.tips.pick(),
             summary: Some(dialog::Summary { slots, suggested }),
+            corner: self.settings.corner,
+            opacity: f32::from(self.settings.opacity) / 100.0,
         };
         self.open_dialog(spec);
     }

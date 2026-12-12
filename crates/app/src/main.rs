@@ -13,7 +13,11 @@ mod icons;
 #[cfg(windows)]
 mod log;
 #[cfg(windows)]
+mod panel;
+#[cfg(windows)]
 mod platform;
+#[cfg(windows)]
+mod settings;
 #[cfg(windows)]
 mod signals;
 #[cfg(windows)]
