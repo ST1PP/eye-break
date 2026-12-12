@@ -1,9 +1,13 @@
 //! Sonidos del aviso. Se generan tonos cortos en memoria para respetar el
 //! volumen configurado sin tocar el volumen del sistema.
+//!
+//! La reproducción corre en un hilo propio con `SND_SYNC`: así el búfer sigue
+//! vivo mientras suena y una llamada nueva no puede cortar la anterior a
+//! mitad (el clásico problema de `SND_ASYNC | SND_MEMORY` con `SND_PURGE`).
 
-use std::sync::Mutex;
+use std::sync::{OnceLock, mpsc};
 
-use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT, SND_PURGE};
+use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT};
 use windows::core::PCWSTR;
 
 const SAMPLE_RATE: u32 = 22_050;
@@ -17,8 +21,9 @@ pub enum Sound {
     Alert,
 }
 
-/// Buffer vivo mientras `PlaySoundW` reproduce en segundo plano.
-static BUFFER: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+/// Cola de WAV hacia el hilo que reproduce. Mantiene cada búfer vivo hasta que
+/// `PlaySoundW` termina.
+static SENDER: OnceLock<mpsc::Sender<Vec<u8>>> = OnceLock::new();
 
 /// Aviso al aparecer el descanso.
 pub fn start(volume: u8) {
@@ -39,30 +44,35 @@ fn play(sound: Sound, volume: u8) {
     if volume == 0 {
         return;
     }
-
-    let mut buffer = BUFFER.lock().unwrap_or_else(|error| error.into_inner());
-    unsafe {
-        // Corta el sonido anterior antes de reutilizar el buffer.
-        let _ = PlaySoundW(PCWSTR::null(), None, SND_PURGE);
-    }
-    *buffer = wav(&samples(sound, volume));
-    let pointer = PCWSTR(buffer.as_ptr().cast::<u16>());
-    unsafe {
-        let _ = PlaySoundW(pointer, None, SND_ASYNC | SND_MEMORY | SND_NODEFAULT);
-    }
+    let sender = SENDER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+        // Si el hilo no se puede crear, los envíos fallan y la app sigue.
+        let _ = std::thread::Builder::new()
+            .name("eye-break-sound".to_string())
+            .spawn(move || {
+                while let Ok(data) = receiver.recv() {
+                    let pointer = PCWSTR(data.as_ptr().cast::<u16>());
+                    unsafe {
+                        let _ = PlaySoundW(pointer, None, SND_MEMORY | SND_NODEFAULT);
+                    }
+                }
+            });
+        sender
+    });
+    let _ = sender.send(wav(&samples(sound, volume)));
 }
 
 /// Notas (frecuencia Hz, duración s) de cada aviso.
 fn notes(sound: Sound) -> &'static [(f32, f32)] {
     match sound {
-        Sound::Start => &[(660.0, 0.07), (880.0, 0.11)],
-        Sound::End => &[(784.0, 0.13)],
+        Sound::Start => &[(659.25, 0.16), (987.77, 0.24)],
+        Sound::End => &[(880.0, 0.20), (659.25, 0.30)],
         Sound::Alert => &[
-            (988.0, 0.08),
-            (0.0, 0.05),
-            (988.0, 0.08),
-            (0.0, 0.05),
-            (988.0, 0.08),
+            (1046.5, 0.12),
+            (0.0, 0.06),
+            (1046.5, 0.12),
+            (0.0, 0.06),
+            (1046.5, 0.12),
         ],
     }
 }
@@ -72,19 +82,29 @@ fn samples(sound: Sound, volume: u8) -> Vec<i16> {
     let mut out = Vec::new();
     for &(frequency, seconds) in notes(sound) {
         let count = (seconds * SAMPLE_RATE as f32) as usize;
-        let fade = (count / 20).max(1);
+        if count == 0 {
+            continue;
+        }
+        if frequency <= 0.0 {
+            out.extend(std::iter::repeat_n(0, count));
+            continue;
+        }
+
+        let attack = (0.006 * SAMPLE_RATE as f32) as usize;
+        let release = (count / 20).max(1);
+        let decay = seconds / 2.2;
         for index in 0..count {
-            let sample = if frequency <= 0.0 {
-                0.0
-            } else {
-                let phase =
-                    2.0 * std::f32::consts::PI * frequency * index as f32 / SAMPLE_RATE as f32;
-                phase.sin()
-            };
-            // Rampas cortas al inicio y al final para evitar chasquidos.
-            let envelope = (index.min(fade) as f32 / fade as f32)
-                .min((count.saturating_sub(index)).min(fade) as f32 / fade as f32);
-            out.push((sample * envelope * amplitude) as i16);
+            let t = index as f32 / SAMPLE_RATE as f32;
+            let phase = 2.0 * std::f32::consts::PI * frequency * t;
+            // Armónicos suaves: más parecido a una campana que a un pitido.
+            let wave =
+                (phase.sin() + 0.32 * (2.0 * phase).sin() + 0.10 * (3.0 * phase).sin()) / 1.42;
+            let attack_gain = (index as f32 / attack.max(1) as f32).min(1.0);
+            let decay_gain = (-t / decay).exp();
+            // Rampa final a cero para no chasquear.
+            let release_gain = (count.saturating_sub(index) as f32 / release as f32).min(1.0);
+            let envelope = attack_gain * decay_gain * release_gain;
+            out.push((wave * envelope * amplitude) as i16);
         }
     }
     out
