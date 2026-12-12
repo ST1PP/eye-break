@@ -34,9 +34,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW,
     HICON, HTCAPTION, IDC_ARROW, IDC_HAND, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE,
     SW_SHOW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    ULW_ALPHA, UpdateLayeredWindow, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_SETCURSOR,
-    WNDCLASS_STYLES, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    ULW_ALPHA, UpdateLayeredWindow, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_SETCURSOR, WNDCLASS_STYLES, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
@@ -211,6 +212,7 @@ pub struct Panel {
     corner_open: bool,
     focus: Option<Focus>,
     editing: String,
+    replace_on_type: bool,
     dragging: Option<Slider>,
     pressed: Option<Hit>,
     hovered: Option<Hit>,
@@ -221,6 +223,7 @@ pub struct Panel {
     next: Duration,
     active: Option<Duration>,
     can_break: bool,
+    visible: bool,
     scale: f32,
     hand: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
     renderer: Option<ui::render::Renderer>,
@@ -290,6 +293,7 @@ impl Panel {
             corner_open: false,
             focus: None,
             editing: String::new(),
+            replace_on_type: false,
             dragging: None,
             pressed: None,
             hovered: None,
@@ -300,6 +304,7 @@ impl Panel {
             next: Duration::ZERO,
             active: None,
             can_break: false,
+            visible: false,
             scale: dpi / 96.0,
             hand,
             renderer: Some(renderer),
@@ -320,6 +325,7 @@ impl Panel {
 
     /// Muestra o trae al frente el panel.
     pub fn show(&mut self) {
+        self.visible = true;
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
@@ -362,7 +368,9 @@ impl Panel {
         self.next = next;
         self.active = active;
         self.can_break = can_break;
-        self.paint();
+        if self.visible {
+            self.paint();
+        }
     }
 
     fn notify(&self, code: u32) {
@@ -397,6 +405,7 @@ impl Panel {
     fn close(&mut self) {
         self.commit_focus();
         self.persist();
+        self.visible = false;
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -416,6 +425,7 @@ impl Panel {
                     self.notify(PANEL_APPLY);
                 }
                 self.editing.clear();
+                self.replace_on_type = false;
                 self.paint();
             }
             Focus::TipInput => {
@@ -517,6 +527,7 @@ impl Panel {
             Hit::Field(field) => {
                 self.focus = Some(Focus::Field(field));
                 self.editing = field.value(&self.settings).to_string();
+                self.replace_on_type = true;
                 self.paint();
             }
             Hit::TipInput => {
@@ -525,25 +536,31 @@ impl Panel {
             }
             _ => {
                 self.pressed = Some(hit);
+                unsafe {
+                    let _ = SetCapture(self.hwnd);
+                }
                 self.paint();
             }
         }
     }
 
     fn on_button_up(&mut self, x: i32, y: i32) {
+        let (x, y) = self.to_dips(x, y);
+        // Se toma el estado antes de soltar la captura: Windows puede enviar
+        // WM_CAPTURECHANGED de forma síncrona y limpiar estos campos.
+        let slider = self.dragging.take();
+        let pressed = self.pressed.take();
         unsafe {
             let _ = ReleaseCapture();
         }
-        let (x, y) = self.to_dips(x, y);
 
-        if let Some(slider) = self.dragging.take() {
+        if let Some(slider) = slider {
             self.drag_slider(slider, x);
             self.settings.save();
             self.paint();
             return;
         }
 
-        let pressed = self.pressed.take();
         if let Some(hit) = self.hit_test(x, y)
             && pressed == Some(hit)
         {
@@ -579,11 +596,13 @@ impl Panel {
                 } else {
                     self.focus = None;
                     self.editing.clear();
+                    self.replace_on_type = false;
                 }
                 self.paint();
             }
             key if key == VK_BACK.0 as u32 => {
                 if self.focus.is_some() {
+                    self.replace_on_type = false;
                     self.editing.pop();
                     self.paint();
                 }
@@ -594,6 +613,7 @@ impl Panel {
                     let value = field.value(&self.settings) as i32 + step;
                     field.set(&mut self.settings, value.max(0) as u32);
                     self.editing = field.value(&self.settings).to_string();
+                    self.replace_on_type = true;
                     self.changed();
                 }
             }
@@ -613,6 +633,10 @@ impl Panel {
             Some(Focus::Field(_)) if self.editing.len() >= 4 => {}
             Some(_) if self.editing.chars().count() >= 90 => {}
             Some(_) => {
+                if self.replace_on_type {
+                    self.editing.clear();
+                    self.replace_on_type = false;
+                }
                 self.editing.push(character);
                 self.paint();
             }
@@ -636,6 +660,7 @@ impl Panel {
             Hit::Minimize => {
                 self.commit_focus();
                 self.persist();
+                self.visible = false;
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
                 }
@@ -680,6 +705,7 @@ impl Panel {
             Hit::Field(field) => {
                 self.focus = Some(Focus::Field(field));
                 self.editing = field.value(&self.settings).to_string();
+                self.replace_on_type = true;
                 self.paint();
             }
             Hit::TipRemove(index) => {
@@ -1893,20 +1919,30 @@ fn place() -> (i32, i32, i32, i32, f32) {
         let mut dpi_y = 96u32;
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
         let dpi = if dpi_x >= 48 { dpi_x as f32 } else { 96.0 };
-        let scale = dpi / 96.0;
+        let mut scale = dpi / 96.0;
 
-        let width = (PANEL_W * scale).round() as i32;
-        let height = (PANEL_H * scale).round() as i32;
         let work = if info.rcWork.right > info.rcWork.left && info.rcWork.bottom > info.rcWork.top {
             info.rcWork
         } else {
             RECT {
                 left: 0,
                 top: 0,
-                right: width,
-                bottom: height,
+                right: (PANEL_W * scale).round() as i32,
+                bottom: (PANEL_H * scale).round() as i32,
             }
         };
+
+        // En pantallas pequeñas el panel se reduce para que quepa entero.
+        let work_width = (work.right - work.left) as f32;
+        let work_height = (work.bottom - work.top) as f32;
+        if work_width > 64.0 && work_height > 64.0 {
+            let fits = ((work_width - 32.0) / PANEL_W).min((work_height - 32.0) / PANEL_H);
+            scale = scale.min(fits).max(0.6);
+        }
+
+        let dpi = 96.0 * scale;
+        let width = (PANEL_W * scale).round() as i32;
+        let height = (PANEL_H * scale).round() as i32;
         let x = work.left + ((work.right - work.left - width) / 2).max(0);
         let y = work.top + ((work.bottom - work.top - height) / 2).max(0);
         (x, y, width, height, dpi)
@@ -2017,6 +2053,12 @@ unsafe extern "system" fn window_proc(
                         return LRESULT(1);
                     }
                 }
+            }
+            WM_CAPTURECHANGED => {
+                panel.dragging = None;
+                panel.pressed = None;
+                panel.paint();
+                return LRESULT(0);
             }
             WM_ERASEBKGND => return LRESULT(1),
             WM_CLOSE => {
