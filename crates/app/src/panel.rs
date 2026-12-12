@@ -441,6 +441,8 @@ impl Panel {
 
     fn add_tip(&mut self, text: &str) {
         self.tips.add(text);
+        // El tip nuevo va al final: despliega la lista para que se vea.
+        self.scroll = self.tips.items().len().saturating_sub(VISIBLE_TIPS);
         self.notify(PANEL_TIPS);
         self.paint();
     }
@@ -1282,7 +1284,7 @@ impl Panel {
         ui::text(
             rt,
             self.settings.corner.label(),
-            &formats.body,
+            &formats.body_middle,
             COMBO_X + 12.0,
             y,
             COMBO_W - 36.0,
@@ -1292,7 +1294,7 @@ impl Panel {
         ui::text(
             rt,
             "▾",
-            &formats.badge,
+            &formats.badge_middle,
             COMBO_X + COMBO_W - 26.0,
             y,
             18.0,
@@ -1331,7 +1333,7 @@ impl Panel {
             ui::text(
                 rt,
                 corner.label(),
-                &formats.body,
+                &formats.body_middle,
                 COMBO_X + 12.0,
                 row_y,
                 COMBO_W - 24.0,
@@ -1610,7 +1612,7 @@ impl Panel {
         ui::text(
             rt,
             text,
-            &formats.body,
+            &formats.body_middle,
             PAD + 12.0,
             576.0,
             INNER - 124.0,
@@ -1763,7 +1765,7 @@ fn field_y(field: Field) -> f32 {
 }
 
 fn corner_y() -> f32 {
-    374.0
+    380.0
 }
 
 fn list_height() -> f32 {
@@ -2088,11 +2090,13 @@ struct Formats {
     status: IDWriteTextFormat,
     section: IDWriteTextFormat,
     body: IDWriteTextFormat,
+    body_middle: IDWriteTextFormat,
     hint: IDWriteTextFormat,
     tab: IDWriteTextFormat,
     button: IDWriteTextFormat,
     value: IDWriteTextFormat,
     badge: IDWriteTextFormat,
+    badge_middle: IDWriteTextFormat,
     window: IDWriteTextFormat,
     tip_category: IDWriteTextFormat,
 }
@@ -2104,11 +2108,13 @@ impl Formats {
             status: format(dwrite, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?,
             section: format(dwrite, 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?,
             body: format(dwrite, 13.0, DWRITE_FONT_WEIGHT_NORMAL, false)?,
+            body_middle: format_middle(dwrite, 13.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             hint: format(dwrite, 11.5, DWRITE_FONT_WEIGHT_NORMAL, false)?,
             tab: format(dwrite, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?,
             button: format(dwrite, 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?,
             value: format(dwrite, 13.5, DWRITE_FONT_WEIGHT_NORMAL, true)?,
             badge: format(dwrite, 11.5, DWRITE_FONT_WEIGHT_NORMAL, true)?,
+            badge_middle: format_middle(dwrite, 11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
             window: format(dwrite, 15.0, DWRITE_FONT_WEIGHT_NORMAL, true)?,
             tip_category: format(dwrite, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?,
         })
@@ -2121,17 +2127,7 @@ fn format(
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
     centered: bool,
 ) -> Result<IDWriteTextFormat> {
-    let format = unsafe {
-        dwrite.CreateTextFormat(
-            w!("Segoe UI"),
-            None,
-            weight,
-            DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,
-            size,
-            w!("es-ES"),
-        )?
-    };
+    let format = create_format(dwrite, size, weight)?;
     unsafe {
         let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         if centered {
@@ -2143,6 +2139,39 @@ fn format(
         }
     }
     Ok(format)
+}
+
+/// Texto alineado a la izquierda y centrado verticalmente en su área.
+fn format_middle(
+    dwrite: &IDWriteFactory,
+    size: f32,
+    weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
+) -> Result<IDWriteTextFormat> {
+    let format = create_format(dwrite, size, weight)?;
+    unsafe {
+        let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+    Ok(format)
+}
+
+fn create_format(
+    dwrite: &IDWriteFactory,
+    size: f32,
+    weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
+) -> Result<IDWriteTextFormat> {
+    unsafe {
+        dwrite.CreateTextFormat(
+            w!("Segoe UI"),
+            None,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            w!("es-ES"),
+        )
+    }
 }
 
 struct Brushes {
