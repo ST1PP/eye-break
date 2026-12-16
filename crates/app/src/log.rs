@@ -20,8 +20,8 @@ pub fn action(action: &Action) {
         Action::PlayStartSound => "PlayStartSound".to_string(),
         Action::PlayEndSound => "PlayEndSound".to_string(),
         Action::PlayAlertSound => "PlayAlertSound".to_string(),
-        Action::ShowPendingSummary { slots, suggested } => {
-            format!("ShowPendingSummary({slots}, {suggested:?})")
+        Action::ShowPendingSummary { pending, suggested } => {
+            format!("ShowPendingSummary({pending}, {suggested:?})")
         }
         Action::Credited { kind } => format!("Credited({kind:?})"),
     };

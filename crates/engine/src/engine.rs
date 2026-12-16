@@ -24,6 +24,15 @@ struct PostponedState {
     until: Duration,
 }
 
+/// R9/R12: un descanso saltado. `remaining` son los espacios que aún pesan
+/// para el canje (corto = 1, largo = 3), pero para el contador visible cada
+/// descanso saltado cuenta como uno.
+#[derive(Debug, Clone, Copy)]
+struct PendingBreak {
+    kind: BreakKind,
+    remaining: u32,
+}
+
 /// Máquina de estados de Eye Break (R1–R14).
 ///
 /// No conoce Windows ni lee el reloj: toda la noción de tiempo llega en cada
@@ -50,8 +59,8 @@ pub struct Engine {
 
     fullscreen: bool,
 
-    /// R11: espacios de descanso pendientes (corto = 1, largo = 3).
-    pending_slots: u32,
+    /// R9/R12: descansos saltados, con su peso para el canje.
+    pending: Vec<PendingBreak>,
 
     /// Evita acreditar dos veces dentro del mismo episodio de inactividad.
     credited_short: bool,
@@ -75,7 +84,7 @@ impl Engine {
             paused: false,
             paused_at: None,
             fullscreen: false,
-            pending_slots: 0,
+            pending: Vec::new(),
             credited_short: false,
             credited_long: false,
             phase: Phase::Running,
@@ -90,6 +99,56 @@ impl Engine {
     /// Sustituye la configuración en caliente (Fase 6).
     pub fn set_config(&mut self, cfg: Config) {
         self.cfg = cfg;
+    }
+
+    /// Peso total de los pendientes para elegir el canje (corto = 1, largo = 3).
+    fn pending_slots(&self) -> u32 {
+        self.pending.iter().map(|item| item.remaining).sum()
+    }
+
+    /// Descansos saltados que se muestran en la bandeja y el resumen.
+    fn pending_count(&self) -> u32 {
+        self.pending.len() as u32
+    }
+
+    /// R11: descanso que compensa los pendientes actuales.
+    fn suggested(&self) -> BreakKind {
+        BreakKind::for_slots(self.pending_slots())
+    }
+
+    fn add_pending(&mut self, kind: BreakKind) {
+        self.pending.push(PendingBreak {
+            kind,
+            remaining: kind.slots(),
+        });
+    }
+
+    /// R12: el corto y el intermedio descuentan espacios; el largo limpia todo.
+    fn redeem(&mut self, kind: BreakKind) {
+        match kind {
+            BreakKind::Long => self.pending.clear(),
+            BreakKind::Short => self.redeem_units(1),
+            BreakKind::Intermediate => self.redeem_units(2),
+        }
+    }
+
+    fn redeem_units(&mut self, units: u32) {
+        for _ in 0..units {
+            // Primero se saldan los cortos; si solo quedan largos, se descuenta
+            // parte de uno de ellos sin que desaparezca del contador.
+            let index = self
+                .pending
+                .iter()
+                .position(|item| item.kind == BreakKind::Short)
+                .or_else(|| self.pending.iter().position(|item| item.remaining > 0));
+            let Some(index) = index else {
+                break;
+            };
+            self.pending[index].remaining = self.pending[index].remaining.saturating_sub(1);
+            if self.pending[index].remaining == 0 {
+                self.pending.remove(index);
+            }
+        }
     }
 
     /// Estado para la bandeja, el panel y los tests.
@@ -110,7 +169,9 @@ impl Engine {
             locked: self.locked_at.is_some(),
             suspended: self.suspended_at.is_some(),
             fullscreen: self.fullscreen,
-            pending_slots: self.pending_slots,
+            pending_count: self.pending_count(),
+            pending_slots: self.pending_slots(),
+            suggested: self.suggested(),
             next_short_in: self.cfg.short_every.saturating_sub(self.usage_short),
             next_long_in: self.cfg.long_every.saturating_sub(self.usage_long),
             active_break,
@@ -148,10 +209,10 @@ impl Engine {
                     // Reanuda el margen de entrada para no quedar inactivo de golpe.
                     self.last_input = now;
                     self.note_activity();
-                    if self.pending_slots > 0 {
+                    if self.pending_count() > 0 {
                         out.push(Action::ShowPendingSummary {
-                            slots: self.pending_slots,
-                            suggested: BreakKind::for_slots(self.pending_slots),
+                            pending: self.pending_count(),
+                            suggested: self.suggested(),
                         });
                     }
                 }
@@ -194,7 +255,7 @@ impl Engine {
 
             Event::PressSkip { .. } => {
                 if let Phase::Break(b) = self.phase {
-                    self.pending_slots = self.pending_slots.saturating_add(b.kind.slots());
+                    self.add_pending(b.kind);
                     self.phase = Phase::Running;
                     out.push(Action::HideBreak);
                 }
@@ -218,15 +279,7 @@ impl Engine {
 
             Event::TakeBreakNow { kind, .. } => {
                 if matches!(self.phase, Phase::Running) {
-                    match kind {
-                        BreakKind::Short => {
-                            self.pending_slots = self.pending_slots.saturating_sub(1);
-                        }
-                        BreakKind::Intermediate => {
-                            self.pending_slots = self.pending_slots.saturating_sub(2);
-                        }
-                        BreakKind::Long => self.pending_slots = 0,
-                    }
+                    self.redeem(kind);
                     self.start_break(kind, false, now, &mut out);
                 }
             }
@@ -381,13 +434,13 @@ impl Engine {
             if self.usage_long >= self.cfg.long_every {
                 self.usage_short = ZERO;
                 self.usage_long = ZERO;
-                self.pending_slots = self.pending_slots.saturating_add(BreakKind::Long.slots());
+                self.add_pending(BreakKind::Long);
                 if self.cfg.sound_enabled && self.cfg.alert_in_fullscreen {
                     out.push(Action::PlayAlertSound);
                 }
             } else if self.usage_short >= self.cfg.short_every {
                 self.usage_short = ZERO;
-                self.pending_slots = self.pending_slots.saturating_add(BreakKind::Short.slots());
+                self.add_pending(BreakKind::Short);
                 if self.cfg.sound_enabled && self.cfg.alert_in_fullscreen {
                     out.push(Action::PlayAlertSound);
                 }

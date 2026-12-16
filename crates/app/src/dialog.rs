@@ -89,7 +89,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 /// R11: resumen de pendientes al salir de pantalla completa.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Summary {
-    pub slots: u32,
+    pub pending: u32,
     pub suggested: BreakKind,
 }
 
@@ -286,9 +286,9 @@ impl Dialog {
     }
 
     /// Actualiza el resumen si cambió el número de pendientes.
-    pub fn set_summary(&mut self, slots: u32, suggested: BreakKind) {
-        if self.summary != Some(Summary { slots, suggested }) {
-            self.summary = Some(Summary { slots, suggested });
+    pub fn set_summary(&mut self, pending: u32, suggested: BreakKind) {
+        if self.summary != Some(Summary { pending, suggested }) {
+            self.summary = Some(Summary { pending, suggested });
             self.paint();
         }
     }
@@ -483,8 +483,8 @@ impl Dialog {
                 "Descansos pendientes".to_string(),
                 format!(
                     "Tienes {} pendiente{}",
-                    summary.slots,
-                    if summary.slots == 1 { "" } else { "s" }
+                    summary.pending,
+                    if summary.pending == 1 { "" } else { "s" }
                 ),
             ),
             None => copy(self.kind, self.total),

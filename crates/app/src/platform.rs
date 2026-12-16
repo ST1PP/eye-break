@@ -121,7 +121,7 @@ unsafe extern "system" fn window_proc(
                         let (short, long) = app.break_durations();
                         (
                             app.is_paused(),
-                            app.pending_slots(),
+                            app.pending_count(),
                             app.can_take_break(),
                             short,
                             long,

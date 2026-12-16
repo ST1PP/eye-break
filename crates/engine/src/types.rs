@@ -169,7 +169,8 @@ pub enum Action {
     PlayAlertSound,
     /// R11: resumen de pendientes al salir de pantalla completa.
     ShowPendingSummary {
-        slots: u32,
+        /// Descansos saltados que se muestran al usuario.
+        pending: u32,
         suggested: BreakKind,
     },
     /// Solo para el log: inactividad que acredita un descanso.
@@ -192,7 +193,12 @@ pub struct Status {
     pub locked: bool,
     pub suspended: bool,
     pub fullscreen: bool,
+    /// Descansos saltados (para el badge, el menú y el tooltip).
+    pub pending_count: u32,
+    /// Peso de esos descansos para elegir el canje (corto = 1, largo = 3).
     pub pending_slots: u32,
+    /// Descanso sugerido para el canje (R11).
+    pub suggested: BreakKind,
     pub next_short_in: Duration,
     pub next_long_in: Duration,
     pub active_break: Option<BreakProgress>,

@@ -53,6 +53,10 @@ impl Sim {
     }
 
     fn pending(&self) -> u32 {
+        self.status().pending_count
+    }
+
+    fn pending_slots(&self) -> u32 {
         self.status().pending_slots
     }
 
@@ -80,7 +84,9 @@ impl Sim {
         self.log
             .iter()
             .filter_map(|(at, action)| match action {
-                Action::ShowPendingSummary { slots, suggested } => Some((*at, *slots, *suggested)),
+                Action::ShowPendingSummary { pending, suggested } => {
+                    Some((*at, *pending, *suggested))
+                }
                 _ => None,
             })
             .collect()
@@ -277,7 +283,9 @@ fn t7_saltar_suma_pendientes() {
         "a los 60 min toca el largo"
     );
     s.send(Event::PressSkip { now: s.now });
-    assert_eq!(s.pending(), 5, "saltar un largo suma 3");
+    assert_eq!(s.pending(), 3, "saltar un largo suma un descanso, no tres");
+    assert_eq!(s.pending_slots(), 5, "para el canje el largo pesa 3");
+    assert_eq!(s.status().suggested, BreakKind::Long);
 
     // No tocar ningún botón: tomado y sin pendientes.
     let mut taken = Sim::new();
@@ -299,7 +307,8 @@ fn t8_pantalla_completa_acumula() {
     s.ticks(3 * 60 * 60);
 
     assert!(s.breaks().is_empty(), "en pantalla completa no hay diálogo");
-    assert_eq!(s.pending(), 15);
+    assert_eq!(s.pending(), 9, "6 cortos y 3 largos saltados");
+    assert_eq!(s.pending_slots(), 15, "para el canje los largos pesan 3");
     assert_eq!(s.count(Action::PlayAlertSound), 9);
 
     s.send(Event::Fullscreen {
@@ -308,7 +317,7 @@ fn t8_pantalla_completa_acumula() {
     });
     let summaries = s.summaries();
     assert_eq!(summaries.len(), 1, "{summaries:?}");
-    assert_eq!(summaries[0].1, 15);
+    assert_eq!(summaries[0].1, 9);
     assert_eq!(summaries[0].2, BreakKind::Long);
 }
 
@@ -332,8 +341,8 @@ fn t9_canje_segun_pendientes() {
 
     assert_eq!(after_fullscreen(20), (1, BreakKind::Short));
     assert_eq!(after_fullscreen(40), (2, BreakKind::Intermediate));
-    assert_eq!(after_fullscreen(60), (5, BreakKind::Long));
-    assert_eq!(after_fullscreen(120), (10, BreakKind::Long));
+    assert_eq!(after_fullscreen(60), (3, BreakKind::Long));
+    assert_eq!(after_fullscreen(120), (6, BreakKind::Long));
 }
 
 // T10 · R12, R13: "Descansar ahora" corto limpia 1; largo limpia todo y
