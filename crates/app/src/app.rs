@@ -64,6 +64,8 @@ pub struct App {
     tips: tips::Tips,
     /// El próximo `ShowBreak` es la reaparición de un descanso pospuesto (R8).
     postponed: bool,
+    /// Cuándo volver a mostrar el resumen de pendientes pospuesto.
+    summary_remind_at: Option<Duration>,
 }
 
 impl App {
@@ -97,6 +99,7 @@ impl App {
             signals: Poller::new(),
             tips: tips::Tips::load(),
             postponed: false,
+            summary_remind_at: None,
         })
     }
 
@@ -140,6 +143,7 @@ impl App {
         }
         actions.extend(self.engine.handle(Event::Tick { now }));
         self.apply(actions);
+        self.sync_summary_reminder(now);
         self.sync_dialog(now);
         self.update_tray();
         self.update_panel();
@@ -326,6 +330,15 @@ impl App {
                 if self.dialog.is_none() {
                     return;
                 }
+                if code == dialog::EVENT_POSTPONE
+                    && self
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.is_summary())
+                {
+                    self.snooze_summary();
+                    return;
+                }
                 let now = self.now();
                 let active = self.engine.status(now).active_break.is_some();
                 let event = if code == dialog::EVENT_POSTPONE {
@@ -423,6 +436,7 @@ impl App {
 
     /// R11: resumen de pendientes al salir de pantalla completa.
     fn show_summary(&mut self, pending: u32, suggested: BreakKind) {
+        self.summary_remind_at = None;
         if let Some(dialog) = self.dialog.as_mut()
             && dialog.is_summary()
         {
@@ -441,6 +455,30 @@ impl App {
             opacity: f32::from(self.settings.opacity) / 100.0,
         };
         self.open_dialog(spec);
+    }
+
+    /// Oculta el resumen de pendientes y lo recuerda tras el tiempo de posponer.
+    fn snooze_summary(&mut self) {
+        let now = self.now();
+        self.summary_remind_at = Some(now + self.config.postpone_for);
+        self.close_dialog();
+    }
+
+    /// Reaparece el resumen pospuesto si los pendientes siguen sin canjear.
+    fn sync_summary_reminder(&mut self, now: Duration) {
+        let status = self.engine.status(now);
+        if status.pending_count == 0 || status.paused {
+            self.summary_remind_at = None;
+            return;
+        }
+        let Some(remind_at) = self.summary_remind_at else {
+            return;
+        };
+        if now < remind_at || status.active_break.is_some() || self.dialog.is_some() {
+            return;
+        }
+        self.summary_remind_at = None;
+        self.show_summary(status.pending_count, status.suggested);
     }
 
     fn open_dialog(&mut self, spec: dialog::Spec) {

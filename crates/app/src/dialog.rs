@@ -83,6 +83,9 @@ const FADE_MS: f32 = 150.0;
 /// Ancho del botón del aviso de pendientes.
 const REDEEM_W: f32 = 156.0;
 const REDEEM_X: f32 = CARD_W - PAD - REDEEM_W;
+/// Botón «Posponer» del resumen (a la izquierda del canje).
+const SUMMARY_PILL_W: f32 = 104.0;
+const SUMMARY_PILL_X: f32 = PAD;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -378,6 +381,9 @@ impl Dialog {
                 if (REDEEM_X..=REDEEM_X + REDEEM_W).contains(&x) {
                     return Some(Hit::Redeem);
                 }
+                if (SUMMARY_PILL_X..=SUMMARY_PILL_X + SUMMARY_PILL_W).contains(&x) {
+                    return Some(Hit::Postpone);
+                }
                 return None;
             }
             if self.can_postpone && (PILL_X..=PILL_X + PILL_W).contains(&x) {
@@ -490,7 +496,7 @@ impl Dialog {
             None => copy(self.kind, self.total),
         };
         let hint = match self.summary {
-            Some(_) => "Descansa ahora para recuperarlos.",
+            Some(_) => "Descansa ahora o pospónlo para más tarde.",
             None => self.tip.as_str(),
         };
         let seconds = self.remaining.as_secs();
@@ -565,6 +571,37 @@ impl Dialog {
             );
 
             if let Some(summary) = self.summary {
+                if self.hovered == Some(Hit::Postpone) {
+                    ui::fill_rounded(
+                        rt,
+                        &brushes.track,
+                        SUMMARY_PILL_X,
+                        ROW_Y,
+                        SUMMARY_PILL_W,
+                        ROW_H,
+                        ROW_H / 2.0,
+                    );
+                }
+                ui::stroke_rounded(
+                    rt,
+                    &brushes.button_border,
+                    SUMMARY_PILL_X + 0.5,
+                    ROW_Y + 0.5,
+                    SUMMARY_PILL_W - 1.0,
+                    ROW_H - 1.0,
+                    ROW_H / 2.0,
+                    1.0,
+                );
+                ui::text(
+                    rt,
+                    "Posponer",
+                    &formats.button,
+                    SUMMARY_PILL_X,
+                    ROW_Y,
+                    SUMMARY_PILL_W,
+                    ROW_H,
+                    &brushes.body,
+                );
                 if self.hovered == Some(Hit::Redeem) {
                     ui::fill_rounded(
                         rt,
