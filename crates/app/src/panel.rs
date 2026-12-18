@@ -45,6 +45,7 @@ use crate::app::{
     PANEL_APPLY, PANEL_CLOSED, PANEL_EXIT, PANEL_LONG, PANEL_PAUSE, PANEL_SHORT, PANEL_TIPS,
     WM_PANEL_EVENT,
 };
+use crate::autostart;
 use crate::log;
 use crate::settings::{Corner, Settings};
 use crate::tips::Tips;
@@ -224,6 +225,8 @@ pub struct Panel {
     active: Option<Duration>,
     can_break: bool,
     visible: bool,
+    /// Estado real del valor de inicio con Windows en el registro (Fase 7).
+    autostart: bool,
     scale: f32,
     hand: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
     renderer: Option<ui::render::Renderer>,
@@ -305,6 +308,7 @@ impl Panel {
             active: None,
             can_break: false,
             visible: false,
+            autostart: autostart::is_enabled(),
             scale: dpi / 96.0,
             hand,
             renderer: Some(renderer),
@@ -690,7 +694,16 @@ impl Panel {
                 self.settings.alert_in_fullscreen = !self.settings.alert_in_fullscreen;
                 self.changed();
             }
-            Hit::ToggleAutostart => {}
+            Hit::ToggleAutostart => {
+                let wanted = !self.autostart;
+                if let Err(error) = autostart::set_enabled(wanted) {
+                    log::debug(&format!(
+                        "[eye-break] no se pudo cambiar el inicio con Windows: {error}"
+                    ));
+                }
+                self.autostart = autostart::is_enabled();
+                self.paint();
+            }
             Hit::Corner => {
                 self.corner_open = !self.corner_open;
                 self.paint();
@@ -816,6 +829,9 @@ impl Panel {
                 }
                 if contains(PAD, 420.0, SLIDER_W, 32.0, x, y) {
                     return Some(Hit::Opacity);
+                }
+                if contains(PAD, 516.0, INNER, 38.0, x, y) {
+                    return Some(Hit::ToggleAutostart);
                 }
             }
             Tab::Tiempos => {
@@ -1181,8 +1197,8 @@ impl Panel {
             brushes,
             516.0,
             "Iniciar con Windows",
-            "Disponible en la próxima versión.",
-            false,
+            "Arranca Eye Break al iniciar sesión.",
+            self.autostart,
             Hit::ToggleAutostart,
         );
     }
@@ -1199,7 +1215,6 @@ impl Panel {
         on: bool,
         hit: Hit,
     ) {
-        let enabled = hit != Hit::ToggleAutostart;
         ui::text(
             rt,
             label,
@@ -1208,11 +1223,7 @@ impl Panel {
             y,
             INNER - 60.0,
             20.0,
-            if enabled {
-                &brushes.body
-            } else {
-                &brushes.muted
-            },
+            &brushes.body,
         );
         ui::text(
             rt,
@@ -1230,7 +1241,7 @@ impl Panel {
             PANEL_W - PAD - SWITCH_W,
             y,
             on,
-            enabled,
+            true,
             self.hovered == Some(hit),
         );
     }

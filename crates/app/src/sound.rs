@@ -52,14 +52,18 @@ fn play(sound: Sound, volume: u8) {
             .spawn(move || {
                 while let Ok(data) = receiver.recv() {
                     let pointer = PCWSTR(data.as_ptr().cast::<u16>());
-                    unsafe {
-                        let _ = PlaySoundW(pointer, None, SND_MEMORY | SND_NODEFAULT);
+                    let played =
+                        unsafe { PlaySoundW(pointer, None, SND_MEMORY | SND_NODEFAULT) }.as_bool();
+                    if !played {
+                        crate::log::debug("[eye-break] no se pudo reproducir el aviso sonoro");
                     }
                 }
             });
         sender
     });
-    let _ = sender.send(wav(&samples(sound, volume)));
+    if sender.send(wav(&samples(sound, volume))).is_err() {
+        crate::log::debug("[eye-break] hilo de sonido no disponible");
+    }
 }
 
 /// Notas (frecuencia Hz, duración s) de cada aviso.

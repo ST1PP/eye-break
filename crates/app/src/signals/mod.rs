@@ -46,7 +46,7 @@ impl Poller {
         let active = input::is_active();
         if active != self.input_active {
             self.input_active = active;
-            log::debug(&format!("[eye-break] señal: entrada {}", on_off(active)));
+            log::trace(&format!("[eye-break] señal: entrada {}", on_off(active)));
         }
         if active {
             events.push(Event::InputActivity { now });
@@ -56,7 +56,7 @@ impl Poller {
             && self.fullscreen != Some(fullscreen)
         {
             self.fullscreen = Some(fullscreen);
-            log::debug(&format!(
+            log::trace(&format!(
                 "[eye-break] señal: pantalla completa {}",
                 on_off(fullscreen)
             ));
@@ -73,7 +73,7 @@ impl Poller {
             // se avisa del cambio.
             if active || active != self.audio_active {
                 if active != self.audio_active {
-                    log::debug(&format!("[eye-break] señal: audio {}", on_off(active)));
+                    log::trace(&format!("[eye-break] señal: audio {}", on_off(active)));
                 }
                 events.push(Event::Audio { now, active });
             }

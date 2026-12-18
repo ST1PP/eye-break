@@ -2,13 +2,16 @@
 //!
 //! Toda la parte `unsafe` de Win32 vive en los módulos de este crate.
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -23,10 +26,22 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, Result, w};
 
 use crate::app::{App, TIMER_ID, WM_DIALOG_EVENT, WM_PANEL_EVENT, WM_TRAY_CALLBACK};
+use crate::log;
 use crate::tray;
 
 /// Crea la ventana oculta y corre el bucle de mensajes hasta salir.
 pub fn run() -> Result<()> {
+    // Instancia única: el mutex se mantiene vivo mientras corre la app.
+    let mutex = unsafe { CreateMutexW(None, false, w!("Local\\EyeBreak")) }?;
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            let _ = CloseHandle(mutex);
+        }
+        log::debug("[eye-break] ya hay otra instancia en ejecución");
+        return Ok(());
+    }
+    log::init();
+
     unsafe {
         // WIC (el bitmap del aviso) necesita COM en este hilo.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -84,6 +99,8 @@ pub fn run() -> Result<()> {
 
         (*raw).shutdown();
         drop(Box::from_raw(raw));
+        log::debug("[eye-break] cierre");
+        let _ = CloseHandle(mutex);
     }
 
     Ok(())

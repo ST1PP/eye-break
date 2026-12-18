@@ -1,14 +1,20 @@
-//! Iconos de la bandeja, incrustados en el binario.
+//! Iconos de la bandeja, incrustados como recursos del ejecutable (Fase 7).
 //!
-//! Los `.ico` traen una sola imagen de 256×256; Windows la escala para la
-//! bandeja. En la Fase 7 se generarán 16/32/48/256 px.
+//! Cada `.ico` trae 16, 32, 48 y 256 px; se carga el tamaño de icono pequeño
+//! del sistema según su DPI para que la bandeja lo vea nítido.
 
+use windows::Win32::Foundation::{HANDLE, HINSTANCE};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, DestroyIcon, HICON, IDI_APPLICATION, LR_DEFAULTCOLOR, LoadIconW,
+    DestroyIcon, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW, LoadImageW,
+    SM_CXSMICON, SM_CYSMICON,
 };
+use windows::core::PCWSTR;
 
-const ACTIVE: &[u8] = include_bytes!("../assets/active.ico");
-const PAUSED: &[u8] = include_bytes!("../assets/paused.ico");
+/// IDs de los recursos `ICON` definidos en `app.rc`.
+const ACTIVE_ID: usize = 1;
+const PAUSED_ID: usize = 2;
 
 /// Iconos activo y en pausa.
 pub struct TrayIcons {
@@ -20,7 +26,14 @@ pub struct TrayIcons {
 impl TrayIcons {
     /// Carga los iconos incrustados; si falla, usa el icono del sistema.
     pub fn load() -> Self {
-        match (from_ico(ACTIVE), from_ico(PAUSED)) {
+        let module = unsafe { GetModuleHandleW(None) }
+            .ok()
+            .map(|module| HINSTANCE(module.0));
+        let (cx, cy) = small_icon_size();
+        match (
+            load_icon(module, ACTIVE_ID, cx, cy),
+            load_icon(module, PAUSED_ID, cx, cy),
+        ) {
             (Some(active), Some(paused)) => Self {
                 active,
                 paused,
@@ -59,20 +72,31 @@ impl Drop for TrayIcons {
     }
 }
 
-/// Extrae la imagen DIB del primer icono del contenedor `.ico`.
-fn from_ico(bytes: &'static [u8]) -> Option<HICON> {
-    if bytes.len() < 6 {
-        return None;
+fn small_icon_size() -> (i32, i32) {
+    unsafe {
+        let dpi = GetDpiForSystem();
+        if dpi >= 48 {
+            let cx = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+            let cy = GetSystemMetricsForDpi(SM_CYSMICON, dpi);
+            if cx > 0 && cy > 0 {
+                return (cx, cy);
+            }
+        }
     }
-    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
-    if count == 0 || bytes.len() < 6 + count * 16 {
-        return None;
+    (16, 16)
+}
+
+fn load_icon(module: Option<HINSTANCE>, id: usize, cx: i32, cy: i32) -> Option<HICON> {
+    let handle: HANDLE = unsafe {
+        LoadImageW(
+            module,
+            PCWSTR::from_raw(id as *const u16),
+            IMAGE_ICON,
+            cx,
+            cy,
+            LR_DEFAULTCOLOR,
+        )
     }
-
-    let entry = &bytes[6..22];
-    let size = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
-    let offset = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
-    let dib = bytes.get(offset..offset.checked_add(size)?)?;
-
-    unsafe { CreateIconFromResourceEx(dib, true, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR).ok() }
+    .ok()?;
+    Some(HICON(handle.0))
 }

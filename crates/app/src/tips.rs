@@ -139,8 +139,17 @@ fn default_items() -> Vec<Tip> {
 }
 
 fn read_file(path: &PathBuf) -> Vec<Tip> {
-    let Ok(contents) = fs::read_to_string(path) else {
-        return Vec::new();
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::log::debug(&format!(
+                    "[eye-break] no se pudo leer {}: {error}",
+                    path.display()
+                ));
+            }
+            return Vec::new();
+        }
     };
     contents
         .lines()

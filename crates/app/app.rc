@@ -1,0 +1,37 @@
+#pragma code_page(65001)
+
+// Iconos de la bandeja: el 1 es además el icono del ejecutable.
+1 ICON "assets/active.ico"
+2 ICON "assets/paused.ico"
+
+// Manifiesto: DPI PerMonitorV2 y compatibilidad Windows 10/11.
+1 24 "app.manifest"
+
+1 VERSIONINFO
+ FILEVERSION 0,1,0,0
+ PRODUCTVERSION 0,1,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040a04b0"
+        BEGIN
+            VALUE "CompanyName", "ST1PP"
+            VALUE "FileDescription", "Eye Break: recordatorios de descanso visual"
+            VALUE "FileVersion", "0.1.0"
+            VALUE "InternalName", "eyebreak"
+            VALUE "LegalCopyright", "Copyright (c) 2026 ST1PP"
+            VALUE "OriginalFilename", "eyebreak.exe"
+            VALUE "ProductName", "Eye Break"
+            VALUE "ProductVersion", "0.1.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x040a, 1200
+    END
+END
