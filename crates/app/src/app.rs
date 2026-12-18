@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use eyebreak_engine::{Action, BreakKind, Config, Engine, Event};
+use eyebreak_engine::{Action, BreakKind, Config, Engine, Event, Status};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -205,7 +205,7 @@ impl App {
                     // Al reanudar vuelve el resumen de pendientes, si lo había.
                     let status = self.engine.status(now);
                     if status.pending_count > 0 && status.active_break.is_none() {
-                        self.show_summary(status.pending_count, status.suggested);
+                        self.show_summary(pending_summary(&status));
                     }
                 } else if self
                     .dialog
@@ -409,9 +409,17 @@ impl App {
                 Action::PlayStartSound => sound::start(self.settings.volume),
                 Action::PlayEndSound => sound::end(self.settings.volume),
                 Action::PlayAlertSound => sound::alert(self.settings.volume),
-                Action::ShowPendingSummary { pending, suggested } => {
-                    self.show_summary(*pending, *suggested)
-                }
+                Action::ShowPendingSummary {
+                    pending,
+                    short,
+                    long,
+                    suggested,
+                } => self.show_summary(dialog::Summary {
+                    pending: *pending,
+                    short: *short,
+                    long: *long,
+                    suggested: *suggested,
+                }),
                 _ => {}
             }
         }
@@ -435,22 +443,22 @@ impl App {
     }
 
     /// R11: resumen de pendientes al salir de pantalla completa.
-    fn show_summary(&mut self, pending: u32, suggested: BreakKind) {
+    fn show_summary(&mut self, summary: dialog::Summary) {
         self.summary_remind_at = None;
         if let Some(dialog) = self.dialog.as_mut()
             && dialog.is_summary()
         {
-            dialog.set_summary(pending, suggested);
+            dialog.set_summary(summary);
             return;
         }
 
         let spec = dialog::Spec {
-            kind: suggested,
+            kind: summary.suggested,
             can_postpone: false,
             postponed: false,
             total: Duration::ZERO,
             tip: self.tips.pick(),
-            summary: Some(dialog::Summary { pending, suggested }),
+            summary: Some(summary),
             corner: self.settings.corner,
             opacity: f32::from(self.settings.opacity) / 100.0,
         };
@@ -478,7 +486,7 @@ impl App {
             return;
         }
         self.summary_remind_at = None;
-        self.show_summary(status.pending_count, status.suggested);
+        self.show_summary(pending_summary(&status));
     }
 
     fn open_dialog(&mut self, spec: dialog::Spec) {
@@ -524,7 +532,7 @@ impl App {
                     if status.pending_count == 0 {
                         self.close_dialog();
                     } else if let Some(dialog) = self.dialog.as_mut() {
-                        dialog.set_summary(status.pending_count, status.suggested);
+                        dialog.set_summary(pending_summary(&status));
                     }
                 } else if self.dialog.is_some() {
                     self.close_dialog();
@@ -571,5 +579,15 @@ impl App {
         tray::update(self.hwnd, icon, &tip);
         self.last_tip = tip;
         self.last_paused = paused;
+    }
+}
+
+/// Resumen de pendientes para el aviso de R11.
+fn pending_summary(status: &Status) -> dialog::Summary {
+    dialog::Summary {
+        pending: status.pending_count,
+        short: status.pending_short,
+        long: status.pending_long,
+        suggested: status.suggested,
     }
 }

@@ -111,6 +111,22 @@ impl Engine {
         self.pending.len() as u32
     }
 
+    /// Descansos cortos saltados (para el resumen de R11).
+    fn pending_short(&self) -> u32 {
+        self.pending
+            .iter()
+            .filter(|item| item.kind == BreakKind::Short)
+            .count() as u32
+    }
+
+    /// Descansos largos saltados (para el resumen de R11).
+    fn pending_long(&self) -> u32 {
+        self.pending
+            .iter()
+            .filter(|item| item.kind == BreakKind::Long)
+            .count() as u32
+    }
+
     /// R11: descanso que compensa los pendientes actuales.
     fn suggested(&self) -> BreakKind {
         BreakKind::for_slots(self.pending_slots())
@@ -170,6 +186,8 @@ impl Engine {
             suspended: self.suspended_at.is_some(),
             fullscreen: self.fullscreen,
             pending_count: self.pending_count(),
+            pending_short: self.pending_short(),
+            pending_long: self.pending_long(),
             pending_slots: self.pending_slots(),
             suggested: self.suggested(),
             next_short_in: self.cfg.short_every.saturating_sub(self.usage_short),
@@ -212,6 +230,8 @@ impl Engine {
                     if self.pending_count() > 0 {
                         out.push(Action::ShowPendingSummary {
                             pending: self.pending_count(),
+                            short: self.pending_short(),
+                            long: self.pending_long(),
                             suggested: self.suggested(),
                         });
                     }

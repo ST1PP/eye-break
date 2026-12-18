@@ -92,7 +92,12 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 /// R11: resumen de pendientes al salir de pantalla completa.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Summary {
+    /// Descansos saltados en total (corto o largo = 1).
     pub pending: u32,
+    /// Descansos cortos saltados.
+    pub short: u32,
+    /// Descansos largos saltados.
+    pub long: u32,
     pub suggested: BreakKind,
 }
 
@@ -288,10 +293,10 @@ impl Dialog {
         self.summary.is_some()
     }
 
-    /// Actualiza el resumen si cambió el número de pendientes.
-    pub fn set_summary(&mut self, pending: u32, suggested: BreakKind) {
-        if self.summary != Some(Summary { pending, suggested }) {
-            self.summary = Some(Summary { pending, suggested });
+    /// Actualiza el resumen si cambiaron los pendientes.
+    pub fn set_summary(&mut self, summary: Summary) {
+        if self.summary != Some(summary) {
+            self.summary = Some(summary);
             self.paint();
         }
     }
@@ -485,14 +490,7 @@ impl Dialog {
         };
 
         let (title, body) = match self.summary {
-            Some(summary) => (
-                "Descansos pendientes".to_string(),
-                format!(
-                    "Tienes {} pendiente{}",
-                    summary.pending,
-                    if summary.pending == 1 { "" } else { "s" }
-                ),
-            ),
+            Some(summary) => ("Descansos pendientes".to_string(), summary_body(summary)),
             None => copy(self.kind, self.total),
         };
         let hint = match self.summary {
@@ -810,6 +808,25 @@ fn redeem_label(kind: BreakKind) -> &'static str {
         BreakKind::Short => "Descansar 20 s",
         BreakKind::Intermediate => "Descansar 2 min",
         BreakKind::Long => "Descansar 5 min",
+    }
+}
+
+/// Texto del resumen de pendientes (R11, D-020): aclara el tipo cuando todos
+/// son cortos o todos son largos; si están mezclados, usa el total.
+fn summary_body(summary: Summary) -> String {
+    let plural = |count: u32| if count == 1 { "" } else { "s" };
+    if summary.short > 0 && summary.long == 0 {
+        let s = plural(summary.short);
+        format!("Tienes {} descanso{s} corto{s} pendiente{s}", summary.short)
+    } else if summary.long > 0 && summary.short == 0 {
+        let s = plural(summary.long);
+        format!("Tienes {} descanso{s} largo{s} pendiente{s}", summary.long)
+    } else {
+        format!(
+            "Tienes {} pendiente{}",
+            summary.pending,
+            plural(summary.pending)
+        )
     }
 }
 

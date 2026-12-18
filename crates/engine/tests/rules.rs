@@ -80,13 +80,16 @@ impl Sim {
             .collect()
     }
 
-    fn summaries(&self) -> Vec<(Duration, u32, BreakKind)> {
+    fn summaries(&self) -> Vec<(Duration, u32, u32, u32, BreakKind)> {
         self.log
             .iter()
             .filter_map(|(at, action)| match action {
-                Action::ShowPendingSummary { pending, suggested } => {
-                    Some((*at, *pending, *suggested))
-                }
+                Action::ShowPendingSummary {
+                    pending,
+                    short,
+                    long,
+                    suggested,
+                } => Some((*at, *pending, *short, *long, *suggested)),
                 _ => None,
             })
             .collect()
@@ -318,13 +321,15 @@ fn t8_pantalla_completa_acumula() {
     let summaries = s.summaries();
     assert_eq!(summaries.len(), 1, "{summaries:?}");
     assert_eq!(summaries[0].1, 9);
-    assert_eq!(summaries[0].2, BreakKind::Long);
+    assert_eq!(summaries[0].2, 6, "6 cortos");
+    assert_eq!(summaries[0].3, 3, "3 largos");
+    assert_eq!(summaries[0].4, BreakKind::Long);
 }
 
 // T9 · R11: 1 pendiente → corto; 2 → intermedio; 3 o más → largo.
 #[test]
 fn t9_canje_segun_pendientes() {
-    fn after_fullscreen(minutes: u64) -> (u32, BreakKind) {
+    fn after_fullscreen(minutes: u64) -> (u32, u32, u32, BreakKind) {
         let mut s = Sim::new();
         s.send(Event::Fullscreen {
             now: ZERO,
@@ -336,13 +341,13 @@ fn t9_canje_segun_pendientes() {
             active: false,
         });
         let summary = *s.summaries().last().expect("resumen");
-        (summary.1, summary.2)
+        (summary.1, summary.2, summary.3, summary.4)
     }
 
-    assert_eq!(after_fullscreen(20), (1, BreakKind::Short));
-    assert_eq!(after_fullscreen(40), (2, BreakKind::Intermediate));
-    assert_eq!(after_fullscreen(60), (3, BreakKind::Long));
-    assert_eq!(after_fullscreen(120), (6, BreakKind::Long));
+    assert_eq!(after_fullscreen(20), (1, 1, 0, BreakKind::Short));
+    assert_eq!(after_fullscreen(40), (2, 2, 0, BreakKind::Intermediate));
+    assert_eq!(after_fullscreen(60), (3, 2, 1, BreakKind::Long));
+    assert_eq!(after_fullscreen(120), (6, 4, 2, BreakKind::Long));
 }
 
 // T10 · R12, R13: "Descansar ahora" corto limpia 1; largo limpia todo y
@@ -442,4 +447,37 @@ fn t12_jornada_mixta() {
     assert!(status.active_break.is_none());
     assert!(status.next_short_in <= Duration::from_secs(20 * 60));
     assert!(status.next_long_in <= Duration::from_secs(60 * 60));
+}
+
+// T13 · R11, D-020: si los dos cortos ya se tomaron y solo queda un largo
+// pendiente, el resumen lo anuncia como largo (no como 1 genérico).
+#[test]
+fn t13_solo_largo_pendiente() {
+    let mut s = Sim::new();
+    s.active(20 * 60);
+    s.ticks(20); // primer corto tomado
+    s.active(20 * 60);
+    s.ticks(20); // segundo corto tomado
+    assert_eq!(s.pending(), 0);
+
+    s.send(Event::Fullscreen {
+        now: s.now,
+        active: true,
+    });
+    s.ticks(20 * 60); // a los 60 min de uso toca el largo
+    s.send(Event::Fullscreen {
+        now: s.now,
+        active: false,
+    });
+
+    let status = s.status();
+    assert_eq!(status.pending_count, 1);
+    assert_eq!(status.pending_short, 0, "los dos cortos ya se tomaron");
+    assert_eq!(status.pending_long, 1, "solo queda un largo");
+    assert_eq!(status.suggested, BreakKind::Long);
+
+    let summaries = s.summaries();
+    assert_eq!(summaries.len(), 1, "{summaries:?}");
+    assert_eq!((summaries[0].1, summaries[0].2, summaries[0].3), (1, 0, 1));
+    assert_eq!(summaries[0].4, BreakKind::Long);
 }
